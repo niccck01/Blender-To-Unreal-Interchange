@@ -1,0 +1,28 @@
+schema_version = "1.0.0"
+
+id = "unreal_interchange"
+version = "1.0.0"
+name = "Interchange - Blender to Unreal"
+tagline = "One-click static mesh export to a running Unreal Engine editor"
+maintainer = "Interchange contributors"
+type = "add-on"
+
+blender_version_min = "5.0.0"
+
+license = [
+  "SPDX:GPL-3.0-or-later",
+]
+
+[permissions]
+network = "Send assets to Unreal's local remote execution sockets"
+files = "Write the exported FBX and the Unreal bridge script"
+
+[build]
+paths_exclude_pattern = [
+  "__pycache__/",
+  "/.git/",
+  "/*.zip",
+  "/dist/",
+  "/build/",
+  "/.commandcode/",
+]
