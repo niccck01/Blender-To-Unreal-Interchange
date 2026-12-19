@@ -2,6 +2,7 @@
 
 import pathlib
 import shutil
+import tomllib
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent
@@ -24,7 +25,14 @@ FILES = [
 ]
 
 
+def _manifest_version():
+    with open(ROOT / "blender_manifest.toml", "rb") as handle:
+        data = tomllib.load(handle)
+    return data["version"]
+
+
 def build():
+    version = _manifest_version()
     package_dir = BUILD / PACKAGE
     if package_dir.exists():
         shutil.rmtree(package_dir)
@@ -37,7 +45,7 @@ def build():
         shutil.copy2(source, package_dir / name)
 
     DIST.mkdir(exist_ok=True)
-    archive = DIST / "{}-{}.zip".format(PACKAGE, "1.0.0")
+    archive = DIST / "{}-{}.zip".format(PACKAGE, version)
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
         for path in sorted(package_dir.rglob("*")):
             if path.is_file():

@@ -1,0 +1,280 @@
+import importlib
+import os
+import sys
+import tempfile
+import types
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if "unreal_interchange" not in sys.modules:
+    pkg = types.ModuleType("unreal_interchange")
+    pkg.__path__ = [ROOT]
+    sys.modules["unreal_interchange"] = pkg
+
+utils = importlib.import_module("unreal_interchange.utils")
+
+
+class TestUtils(unittest.TestCase):
+    def test_sanitize_asset_name(self):
+        self.assertEqual(utils.sanitize_asset_name("Tree-01 (High)"), "Tree_01_High")
+        self.assertEqual(utils.sanitize_asset_name("123Mesh"), "_123Mesh")
+        self.assertEqual(utils.sanitize_asset_name("___"), "Unnamed")
+        self.assertEqual(utils.sanitize_asset_name(""), "Unnamed")
+
+    def test_asset_name_prefix_dedup(self):
+        self.assertEqual(utils.asset_name("Chair", "STATIC_MESH", True), "SM_Chair")
+        self.assertEqual(utils.asset_name("SM_Chair", "STATIC_MESH", True), "SM_Chair")
+        self.assertEqual(utils.asset_name("Chair", "STATIC_MESH", False), "Chair")
+        self.assertEqual(
+            utils.asset_name("Chair", "STATIC_MESH", True, override="Custom"),
+            "SM_Custom",
+        )
+
+    def test_unique_asset_name(self):
+        used = set()
+        self.assertEqual(utils.unique_asset_name("SM_Box", used), "SM_Box")
+        self.assertEqual(utils.unique_asset_name("SM_Box", used), "SM_Box_2")
+        self.assertEqual(utils.unique_asset_name("sm_box", used), "sm_box_3")
+
+    def test_normalize_engine_path(self):
+        self.assertEqual(utils.normalize_engine_path("/Game/Props"), "/Game/Props")
+        self.assertEqual(utils.normalize_engine_path("game\\Props\\"), "/Game/Props")
+        self.assertEqual(utils.normalize_engine_path("/Content/Props"), "/Game/Props")
+        self.assertEqual(utils.normalize_engine_path("/Content"), "/Game")
+        self.assertEqual(utils.normalize_engine_path("/MyPlugin/Props"), "/MyPlugin/Props")
+        self.assertEqual(utils.normalize_engine_path("MyPlugin/Sub/"), "/MyPlugin/Sub")
+
+        for bad in ("", "   ", "/", "/Game/../Secret", "/Game/Bad:Name"):
+            with self.assertRaises(ValueError):
+                utils.normalize_engine_path(bad)
+
+    def test_engine_path_from_folder_project_and_plugins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            content_props = os.path.join(tmp, "Content", "Props", "Trees")
+            plugin_props = os.path.join(tmp, "Plugins", "MyPlugin", "Content", "Meshes")
+            nested_plugin = os.path.join(
+                tmp, "Plugins", "Group", "SubPlugin", "Content", "Env"
+            )
+            outside = os.path.join(tmp, "Source", "Raw")
+            for path in (content_props, plugin_props, nested_plugin, outside):
+                os.makedirs(path, exist_ok=True)
+
+            self.assertEqual(
+                utils.engine_path_from_folder(content_props, project_root=tmp),
+                "/Game/Props/Trees",
+            )
+            self.assertEqual(
+                utils.engine_path_from_folder(
+                    os.path.join(tmp, "Content"), project_root=tmp
+                ),
+                "/Game",
+            )
+            self.assertEqual(
+                utils.engine_path_from_folder(plugin_props, project_root=tmp),
+                "/MyPlugin/Meshes",
+            )
+            self.assertEqual(
+                utils.engine_path_from_folder(nested_plugin, project_root=tmp),
+                "/SubPlugin/Env",
+            )
+            self.assertEqual(
+                utils.engine_path_from_folder(plugin_props),
+                "/MyPlugin/Meshes",
+            )
+            self.assertEqual(
+                utils.engine_path_from_folder(content_props),
+                "/Game/Props/Trees",
+            )
+            with self.assertRaises(ValueError):
+                utils.engine_path_from_folder(outside, project_root=tmp)
+
+    def test_engine_folder_hint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            content_props = os.path.join(tmp, "Content", "Props")
+            plugin_content = os.path.join(tmp, "Plugins", "MyPlugin", "Content")
+            plugin_meshes = os.path.join(plugin_content, "Meshes")
+            os.makedirs(content_props, exist_ok=True)
+            os.makedirs(plugin_meshes, exist_ok=True)
+
+            self.assertEqual(
+                utils.engine_folder_hint("/Game/Props", project_root=tmp),
+                content_props,
+            )
+            self.assertEqual(
+                utils.engine_folder_hint("/Game/Missing", project_root=tmp),
+                os.path.join(tmp, "Content"),
+            )
+            self.assertEqual(
+                utils.engine_folder_hint("/MyPlugin/Meshes", project_root=tmp),
+                plugin_meshes,
+            )
+            self.assertEqual(
+                utils.engine_folder_hint("/MyPlugin/Missing", project_root=tmp),
+                plugin_content,
+            )
+
+    def test_is_within(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            content = os.path.join(tmp, "Content")
+            sub = os.path.join(content, "Props")
+            sibling = os.path.join(tmp, "ContentExtra")
+            os.makedirs(sub, exist_ok=True)
+            os.makedirs(sibling, exist_ok=True)
+
+            self.assertTrue(utils.is_within(content, content))
+            self.assertTrue(utils.is_within(sub, content))
+            self.assertFalse(utils.is_within(sibling, content))
+            self.assertFalse(utils.is_within(tmp, content))
+
+    def test_discover_fbx_presets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dir_a = os.path.join(tmp, "a")
+            dir_b = os.path.join(tmp, "b")
+            os.makedirs(dir_a)
+            os.makedirs(dir_b)
+            z_file = os.path.join(dir_a, "Z_Unreal.py")
+            a_file = os.path.join(dir_b, "A_Custom_Preset.py")
+            skip_init = os.path.join(dir_a, "__init__.py")
+            skip_dot = os.path.join(dir_a, ".hidden.py")
+            skip_txt = os.path.join(dir_a, "notes.txt")
+            for path in (z_file, a_file, skip_init, skip_dot, skip_txt):
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write("")
+
+            found = utils.discover_fbx_presets([dir_a, dir_b, dir_a])
+            self.assertEqual(
+                found,
+                [
+                    (a_file, "A Custom Preset"),
+                    (z_file, "Z Unreal"),
+                ],
+            )
+
+    def test_load_fbx_preset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            preset_path = os.path.join(tmp, "my_preset.py")
+            with open(preset_path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "\n".join(
+                        [
+                            "import bpy",
+                            "op = bpy.context.active_operator",
+                            "op.global_scale = 2.5",
+                            "op.axis_forward = '-Y'",
+                            "op.use_triangles = True",
+                            "op.use_selection = True",
+                            "op.object_types = {'MESH', 'ARMATURE'}",
+                            "op.empty_set = set()",
+                            "op.ignored_expr = bpy.context.scene.name",
+                            "bpy.context.active_operator.mesh_smooth_type = 'FACE'",
+                        ]
+                    )
+                )
+
+            values = utils.load_fbx_preset(preset_path)
+            self.assertEqual(
+                values,
+                {
+                    "global_scale": 2.5,
+                    "axis_forward": "-Y",
+                    "use_triangles": True,
+                    "use_selection": True,
+                    "object_types": {"MESH", "ARMATURE"},
+                    "empty_set": set(),
+                    "mesh_smooth_type": "FACE",
+                },
+            )
+
+    def test_build_fbx_export_kwargs(self):
+        base_options = {
+            "export_scale": 1.0,
+            "axis_forward": "-Z",
+            "axis_up": "Y",
+            "smoothing": "OFF",
+            "triangulate": False,
+            "generate_tangents": False,
+        }
+
+        default_kwargs = utils.build_fbx_export_kwargs(
+            "out.fbx",
+            "MyCol",
+            dict(base_options, fbx_preset=utils.FBX_PRESET_DEFAULT),
+        )
+        self.assertEqual(default_kwargs["global_scale"], 1.0)
+        self.assertEqual(default_kwargs["mesh_smooth_type"], "OFF")
+        self.assertEqual(default_kwargs["collection"], "MyCol")
+        self.assertEqual(default_kwargs["object_types"], {"MESH"})
+        self.assertEqual(default_kwargs["batch_mode"], "OFF")
+        self.assertFalse(default_kwargs["use_selection"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            preset_path = os.path.join(tmp, "custom.py")
+            with open(preset_path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "\n".join(
+                        [
+                            "import bpy",
+                            "op = bpy.context.active_operator",
+                            "op.global_scale = 0.01",
+                            "op.axis_forward = 'X'",
+                            "op.mesh_smooth_type = 'FACE'",
+                            "op.use_triangles = True",
+                            "op.unknown_future_key = 42",
+                            "op.filepath = 'bad.fbx'",
+                            "op.collection = 'OtherCol'",
+                            "op.batch_mode = 'COLLECTION'",
+                            "op.use_selection = True",
+                            "op.use_visible = True",
+                            "op.use_active_collection = True",
+                            "op.object_types = {'CAMERA'}",
+                            "op.check_existing = True",
+                        ]
+                    )
+                )
+
+            valid = {
+                "filepath",
+                "check_existing",
+                "collection",
+                "batch_mode",
+                "use_selection",
+                "use_visible",
+                "use_active_collection",
+                "object_types",
+                "global_scale",
+                "axis_forward",
+                "axis_up",
+                "mesh_smooth_type",
+                "use_triangles",
+                "use_tspace",
+            }
+            kwargs = utils.build_fbx_export_kwargs(
+                "target.fbx",
+                "TargetCol",
+                dict(base_options, fbx_preset=preset_path),
+                valid_keys=valid,
+            )
+            self.assertEqual(kwargs["global_scale"], 0.01)
+            self.assertEqual(kwargs["axis_forward"], "X")
+            self.assertEqual(kwargs["mesh_smooth_type"], "FACE")
+            self.assertTrue(kwargs["use_triangles"])
+            self.assertNotIn("unknown_future_key", kwargs)
+            self.assertEqual(kwargs["filepath"], "target.fbx")
+            self.assertEqual(kwargs["collection"], "TargetCol")
+            self.assertEqual(kwargs["batch_mode"], "OFF")
+            self.assertFalse(kwargs["use_selection"])
+            self.assertFalse(kwargs["use_visible"])
+            self.assertFalse(kwargs["use_active_collection"])
+            self.assertEqual(kwargs["object_types"], {"MESH"})
+            self.assertFalse(kwargs["check_existing"])
+
+            with self.assertRaises(RuntimeError):
+                utils.build_fbx_export_kwargs(
+                    "target.fbx",
+                    "TargetCol",
+                    dict(base_options, fbx_preset=os.path.join(tmp, "missing.py")),
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

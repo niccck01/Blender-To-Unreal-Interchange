@@ -384,10 +384,12 @@ def run_job(job, out_queue, cancel):
     )
     if not nodes:
         raise RemoteExecutionError(_NO_ENGINE_ERROR)
+    if cancel.is_set():
+        raise Cancelled("Export cancelled")
 
     node = pick_node(nodes, job["node_id"])
     status("Connecting to {}".format(node.label))
-    out_queue.put(("content_dir", node.project_root))
+    out_queue.put(("project_root", node.project_root))
 
     items = job["items"]
     dest_path = job["dest_path"]
@@ -414,8 +416,12 @@ def run_job(job, out_queue, cancel):
         status("Importing {} asset(s)...".format(total))
         expression = (
             "__import__('ue_interchange_bridge')"
-            ".start_import_batch([{}], True, {!r})"
-        ).format(entries, bool(options.get("save_asset", True)))
+            ".start_import_batch([{}], True, {!r}, {!r})"
+        ).format(
+            entries,
+            bool(options.get("save_asset", True)),
+            options.get("pipeline", ""),
+        )
         job_id = str(_literal(session.evaluate(expression)))
 
         deadline = time.time() + options["import_timeout"]

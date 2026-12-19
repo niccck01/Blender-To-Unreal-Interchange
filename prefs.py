@@ -59,6 +59,11 @@ class UEInterchangePreferences(bpy.types.AddonPreferences):
         default=True,
         description="Save the imported asset after the import finishes",
     )
+    import_pipeline: StringProperty(
+        name="Interchange Pipeline",
+        default="",
+        description="Unreal Interchange pipeline asset used for imports (empty uses the engine default)",
+    )
 
     multicast_group: StringProperty(name="Multicast Group", default="239.0.0.1")
     multicast_port: IntProperty(name="Multicast Port", default=6766, min=1, max=65535)
@@ -90,6 +95,10 @@ class UEInterchangePreferences(bpy.types.AddonPreferences):
         box.prop(self, "triangulate")
         box.prop(self, "generate_tangents")
         box.prop(self, "save_asset")
+
+        box = layout.box()
+        box.label(text="Import")
+        box.prop(self, "import_pipeline")
 
         box = layout.box()
         box.label(text="Remote Execution Connection")

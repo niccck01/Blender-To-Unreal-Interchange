@@ -1,6 +1,7 @@
 import os
 
 import bpy
+from mathutils import Vector
 
 from . import utils
 
@@ -79,6 +80,7 @@ def _apply_transforms(obj, options):
     apply_location = bool(options.get("apply_location", False))
     apply_rotation = bool(options.get("apply_rotation", True))
     apply_scale = bool(options.get("apply_scale", True))
+    had_negative_scale = apply_scale and (obj.matrix_world.determinant() < 0)
     if apply_location or apply_rotation or apply_scale:
         with bpy.context.temp_override(
             active_object=obj,
@@ -91,8 +93,17 @@ def _apply_transforms(obj, options):
                 rotation=apply_rotation,
                 scale=apply_scale,
             )
+    if had_negative_scale and getattr(obj.data, "flip_normals", None):
+        obj.data.flip_normals()
     if options.get("zero_location", True):
         obj.location = (0.0, 0.0, 0.0)
+
+
+def _fbx_operator_keys():
+    try:
+        return set(bpy.ops.export_scene.fbx.get_rna_type().properties.keys())
+    except Exception:
+        return None
 
 
 def _write_fbx(filepath, collection, options):
@@ -100,31 +111,10 @@ def _write_fbx(filepath, collection, options):
     if directory:
         os.makedirs(directory, exist_ok=True)
 
-    result = bpy.ops.export_scene.fbx(
-        filepath=filepath,
-        check_existing=False,
-        collection=collection.name,
-        batch_mode='OFF',
-        use_selection=False,
-        use_visible=False,
-        use_active_collection=False,
-        object_types={'MESH'},
-        use_mesh_modifiers=True,
-        global_scale=options["export_scale"],
-        apply_unit_scale=True,
-        apply_scale_options='FBX_SCALE_ALL',
-        axis_forward=options["axis_forward"],
-        axis_up=options["axis_up"],
-        use_space_transform=True,
-        bake_space_transform=False,
-        mesh_smooth_type=options["smoothing"],
-        use_triangles=options["triangulate"],
-        use_tspace=options["generate_tangents"],
-        use_custom_props=False,
-        bake_anim=False,
-        path_mode='STRIP',
-        embed_textures=False,
+    kwargs = utils.build_fbx_export_kwargs(
+        filepath, collection.name, options, valid_keys=_fbx_operator_keys()
     )
+    result = bpy.ops.export_scene.fbx(**kwargs)
     if 'FINISHED' not in result:
         raise RuntimeError("FBX export failed")
     if not os.path.exists(filepath):
@@ -149,20 +139,113 @@ def _cleanup(objects, temp_collection, before_meshes):
                 pass
 
 
-def _export_combined(meshes, temp, created, options):
+def _export_combined(collection, meshes, temp, created, options):
+    pivot = Vector(getattr(collection, "instance_offset", (0.0, 0.0, 0.0)))
     for source in meshes:
         _duplicate(source, temp, created)
     bpy.context.view_layer.update()
     _apply_modifiers(created)
+
+    for dup in list(created):
+        if pivot.length > 0.0:
+            dup.matrix_world.translation = dup.matrix_world.translation - pivot
+        had_negative_scale = dup.matrix_world.determinant() < 0
+        with bpy.context.temp_override(
+            active_object=dup,
+            object=dup,
+            selected_objects=[dup],
+            selected_editable_objects=[dup],
+        ):
+            bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        if had_negative_scale and getattr(dup.data, "flip_normals", None):
+            dup.data.flip_normals()
+
     target = _join(created)
+    if (
+        not options.get("zero_location", True)
+        and not options.get("apply_location", False)
+        and pivot.length > 0.0
+    ):
+        target.location = pivot
+
     name = options["asset_name"]
     target.name = name
     target.data.name = name
-    _apply_transforms(target, options)
 
     filepath = os.path.join(options["source_dir"], name + ".fbx")
     _write_fbx(filepath, temp, options)
     return {"asset_name": name, "filepath": filepath}
+
+
+class BatchExportSession:
+    """Exports a collection one mesh per step() call so Blender's UI stays responsive."""
+
+    def __init__(self, collection, options):
+        if collection is None:
+            raise ValueError("No collection selected")
+
+        meshes = [obj for obj in collection.all_objects if obj.type == 'MESH']
+        if not meshes:
+            raise ValueError(
+                "Collection '{}' contains no mesh objects".format(collection.name)
+            )
+
+        ensure_fbx()
+        bpy.context.view_layer.update()
+
+        self.options = dict(options)
+        used = set()
+        self.plan = []
+        for source in meshes:
+            name = utils.unique_asset_name(
+                utils.asset_name(
+                    source.name, options["asset_type"], options["add_prefix"]
+                ),
+                used,
+            )
+            self.plan.append((source, name))
+
+        self.total = len(self.plan)
+        self.index = 0
+        self.exported = []
+        self._before_meshes = set(bpy.data.meshes)
+        self._temp = bpy.data.collections.new("__ue_interchange_tmp__")
+        bpy.context.scene.collection.children.link(self._temp)
+        self._created = []
+        self._closed = False
+
+    def step(self):
+        if self._closed or self.index >= self.total:
+            return False
+
+        source, name = self.plan[self.index]
+        undo_enabled = bpy.context.preferences.edit.use_global_undo
+        duplicate = None
+        try:
+            bpy.context.preferences.edit.use_global_undo = False
+            duplicate = _duplicate(source, self._temp, self._created)
+            _apply_modifiers([duplicate])
+            _apply_transforms(duplicate, self.options)
+            duplicate.name = name
+            duplicate.data.name = name
+            filepath = os.path.join(self.options["source_dir"], name + ".fbx")
+            _write_fbx(filepath, self._temp, self.options)
+            self.exported.append({"asset_name": name, "filepath": filepath})
+        except Exception as exc:
+            raise RuntimeError("Failed to export '{}': {}".format(source.name, exc))
+        finally:
+            if duplicate is not None:
+                _discard(duplicate, self._created)
+            bpy.context.preferences.edit.use_global_undo = undo_enabled
+
+        self.index += 1
+        return self.index < self.total
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        _cleanup(self._created, self._temp, self._before_meshes)
 
 
 def export_collection(collection, options):
@@ -173,6 +256,17 @@ def export_collection(collection, options):
     """
     if collection is None:
         raise ValueError("No collection selected")
+
+    if not options.get("combine", True):
+        session = BatchExportSession(collection, options)
+        try:
+            while session.step():
+                pass
+            if not session.exported:
+                raise RuntimeError("Nothing was exported")
+            return list(session.exported)
+        finally:
+            session.close()
 
     meshes = [obj for obj in collection.all_objects if obj.type == 'MESH']
     if not meshes:
@@ -186,39 +280,10 @@ def export_collection(collection, options):
     temp = bpy.data.collections.new("__ue_interchange_tmp__")
     scene.collection.children.link(temp)
     created = []
-    exported = []
     undo_enabled = bpy.context.preferences.edit.use_global_undo
     try:
         bpy.context.preferences.edit.use_global_undo = False
-
-        if options.get("combine", True):
-            exported.append(_export_combined(meshes, temp, created, options))
-        else:
-            used = set()
-            for source in meshes:
-                name = utils.unique_asset_name(
-                    utils.asset_name(
-                        source.name, options["asset_type"], options["add_prefix"]
-                    ),
-                    used,
-                )
-                duplicate = _duplicate(source, temp, created)
-                try:
-                    _apply_modifiers([duplicate])
-                    _apply_transforms(duplicate, options)
-                    filepath = os.path.join(options["source_dir"], name + ".fbx")
-                    _write_fbx(filepath, temp, options)
-                    exported.append({"asset_name": name, "filepath": filepath})
-                except Exception as exc:
-                    raise RuntimeError(
-                        "Failed to export '{}': {}".format(source.name, exc)
-                    )
-                finally:
-                    _discard(duplicate, created)
-
-        if not exported:
-            raise RuntimeError("Nothing was exported")
-        return exported
+        return [_export_combined(collection, meshes, temp, created, options)]
     finally:
         bpy.context.preferences.edit.use_global_undo = undo_enabled
         _cleanup(created, temp, before_meshes)

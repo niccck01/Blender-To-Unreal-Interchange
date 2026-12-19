@@ -1,3 +1,6 @@
+import os
+import time
+
 import bpy
 from bpy.props import BoolProperty, EnumProperty, PointerProperty, StringProperty
 
@@ -8,8 +11,6 @@ NODES = []
 ASSET_TYPES = [
     ("STATIC_MESH", "Static Mesh", "Import the collection as a single static mesh"),
 ]
-
-DEFAULT_ENGINE_PATH = "/Game/Interchange"
 
 
 def _node_label(node, include_host=False):
@@ -42,9 +43,36 @@ def set_nodes(nodes):
     NODES = list(nodes)
 
 
+_FBX_PRESET_ITEMS = []
+_FBX_PRESETS_LOADED_AT = 0.0
+_FBX_PRESET_CACHE_TTL = 2.0
+
+
+def refresh_fbx_presets():
+    global _FBX_PRESET_ITEMS, _FBX_PRESETS_LOADED_AT
+    items = [
+        (
+            utils.FBX_PRESET_DEFAULT,
+            "Add-on Defaults",
+            "Use FBX export settings from Add-on Preferences",
+        )
+    ]
+    for filepath, name in utils.discover_fbx_presets():
+        items.append((filepath, name, filepath))
+    _FBX_PRESET_ITEMS = items
+    _FBX_PRESETS_LOADED_AT = time.monotonic()
+    return _FBX_PRESET_ITEMS
+
+
+def fbx_preset_enum_items(self, context):
+    if not _FBX_PRESET_ITEMS or (time.monotonic() - _FBX_PRESETS_LOADED_AT) >= _FBX_PRESET_CACHE_TTL:
+        refresh_fbx_presets()
+    return _FBX_PRESET_ITEMS
+
+
+PROJECT_ROOT = ""
 CONTENT_DIR = ""
 _applying_hint = False
-_syncing_name = False
 
 
 def _generated_name(props):
@@ -55,32 +83,10 @@ def _generated_name(props):
     )
 
 
-def _set_asset_name(props, value):
-    global _syncing_name
-    _syncing_name = True
-    try:
-        props.asset_name = value
-    finally:
-        _syncing_name = False
-
-
-def _sync_asset_name(props):
-    if props.override_name:
-        return
-    name = _generated_name(props)
-    if props.asset_name != name:
-        _set_asset_name(props, name)
-
-
-def _on_name_source(self, context):
-    _sync_asset_name(self)
-
-
-def _on_asset_name(self, context):
-    if _syncing_name:
-        return
-    if not self.override_name:
-        self.override_name = True
+def set_project_root(path):
+    global PROJECT_ROOT, CONTENT_DIR
+    PROJECT_ROOT = path or ""
+    CONTENT_DIR = os.path.join(PROJECT_ROOT, "Content") if PROJECT_ROOT else ""
 
 
 def set_content_dir(path):
@@ -92,7 +98,9 @@ def apply_engine_folder_hint(props):
     global _applying_hint
     if props.engine_folder:
         return
-    hint = utils.engine_folder_hint(props.engine_path, CONTENT_DIR)
+    hint = utils.engine_folder_hint(
+        props.engine_path, CONTENT_DIR, project_root=PROJECT_ROOT
+    )
     if hint:
         _applying_hint = True
         try:
@@ -101,13 +109,41 @@ def apply_engine_folder_hint(props):
             _applying_hint = False
 
 
+def sync_selected_node(props):
+    selected = next(
+        (node for node in NODES if node.get("id") == props.target_node),
+        None,
+    )
+    if selected is None:
+        selected = next((node for node in NODES if node.get("project_root")), None)
+    root = str(selected["project_root"]) if selected and selected.get("project_root") else ""
+    set_project_root(root)
+    if props.engine_folder and CONTENT_DIR and not utils.is_within(props.engine_folder, CONTENT_DIR):
+        props.engine_folder = ""
+        props.engine_path = ""
+
+
+def _on_target_node(self, context):
+    sync_selected_node(self)
+
+
 def _on_engine_folder(self, context):
     global _applying_hint
-    if _applying_hint or not self.engine_folder:
+    if _applying_hint:
+        return
+    if not self.engine_folder.strip():
+        self.engine_path = ""
+        return
+    if CONTENT_DIR and not utils.is_within(self.engine_folder, CONTENT_DIR):
+        self.engine_path = ""
+        self.status = "Select a folder inside the connected Unreal project's Content folder"
         return
     try:
-        path = utils.engine_path_from_folder(self.engine_folder, CONTENT_DIR)
+        path = utils.engine_path_from_folder(
+            self.engine_folder, CONTENT_DIR, project_root=PROJECT_ROOT
+        )
     except ValueError as exc:
+        self.engine_path = ""
         self.status = str(exc)
         return
     self.engine_path = path
@@ -115,32 +151,9 @@ def _on_engine_folder(self, context):
         self.status = ""
 
 
-def _on_engine_path(self, context):
-    global _applying_hint
-    hint = utils.engine_folder_hint(self.engine_path, CONTENT_DIR)
-    if not hint or hint == self.engine_folder:
-        return
-    current = ""
-    if self.engine_folder:
-        try:
-            current = utils.engine_path_from_folder(self.engine_folder, CONTENT_DIR)
-        except ValueError:
-            current = ""
-    if current == self.engine_path:
-        return
-    _applying_hint = True
-    try:
-        self.engine_folder = hint
-    finally:
-        _applying_hint = False
-
-
 def _on_override_toggle(self, context):
-    if self.override_name:
-        if not self.asset_name:
-            _set_asset_name(self, _generated_name(self))
-    else:
-        _sync_asset_name(self)
+    if self.override_name and not self.asset_name:
+        self.asset_name = _generated_name(self)
 
 
 class UEInterchangeSceneProperties(bpy.types.PropertyGroup):
@@ -148,13 +161,11 @@ class UEInterchangeSceneProperties(bpy.types.PropertyGroup):
         name="Collection",
         type=bpy.types.Collection,
         description="Collection to export as one static mesh",
-        update=_on_name_source,
     )
     asset_type: EnumProperty(
         name="Asset Type",
         items=ASSET_TYPES,
         default="STATIC_MESH",
-        update=_on_name_source,
     )
     combine: BoolProperty(
         name="Combine Meshes",
@@ -165,7 +176,6 @@ class UEInterchangeSceneProperties(bpy.types.PropertyGroup):
         name="Add Type Prefix",
         default=True,
         description="Prefix the asset name based on the asset type (SM_)",
-        update=_on_name_source,
     )
     override_name: BoolProperty(
         name="Custom Name",
@@ -176,19 +186,16 @@ class UEInterchangeSceneProperties(bpy.types.PropertyGroup):
     asset_name: StringProperty(
         name="Asset Name",
         default="SM_Unnamed",
-        update=_on_asset_name,
     )
     engine_path: StringProperty(
         name="Engine Path",
-        default=DEFAULT_ENGINE_PATH,
-        description="Content folder inside Unreal, for example /Game/Props",
-        update=_on_engine_path,
+        default="",
+        description="Content folder inside Unreal, derived from Engine Folder",
     )
     engine_folder: StringProperty(
         name="Engine Folder",
         default="",
-        subtype='DIR_PATH',
-        description="Browse to a folder inside your Unreal project's Content folder; Engine Path updates automatically",
+        description="Browse to a folder inside the connected Unreal project's Content folder",
         update=_on_engine_folder,
     )
     source_dir: StringProperty(
@@ -217,7 +224,37 @@ class UEInterchangeSceneProperties(bpy.types.PropertyGroup):
         default=True,
         description="Bake scale into the exported mesh",
     )
-    target_node: EnumProperty(name="Engine", items=node_enum_items)
+    fbx_preset: EnumProperty(
+        name="FBX Preset",
+        items=fbx_preset_enum_items,
+        description="Blender FBX export preset to apply during export (created in File > Export > FBX)",
+    )
+    show_target: BoolProperty(
+        name="Target Connection",
+        default=True,
+        description="Show or hide the Target Connection section",
+    )
+    show_asset_naming: BoolProperty(
+        name="Asset & Naming",
+        default=True,
+        description="Show or hide the Asset & Naming section",
+    )
+    show_paths: BoolProperty(
+        name="Paths & Destination",
+        default=True,
+        description="Show or hide the Paths & Destination section",
+    )
+    show_export_settings: BoolProperty(
+        name="Export Settings",
+        default=True,
+        description="Show or hide the Export Settings section",
+    )
+    show_actions: BoolProperty(
+        name="Actions & Configuration",
+        default=True,
+        description="Show or hide the Actions & Configuration section",
+    )
+    target_node: EnumProperty(name="Engine", items=node_enum_items, update=_on_target_node)
     status: StringProperty(name="Status", default="")
     last_result: StringProperty(name="Last Result", default="")
     running: BoolProperty(name="Running", default=False)

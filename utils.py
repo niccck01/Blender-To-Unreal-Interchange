@@ -1,14 +1,35 @@
+import ast
 import os
 import re
 
-import bpy
+try:
+    import bpy
+except ImportError:
+    bpy = None
 
 PREFIXES = {
     "STATIC_MESH": "SM_",
 }
 
+FBX_PRESET_SUBDIR = "operator/export_scene.fbx"
+FBX_PRESET_DEFAULT = "__default__"
+LOCKED_FBX_KEYS = frozenset(
+    {
+        "filepath",
+        "check_existing",
+        "collection",
+        "batch_mode",
+        "use_selection",
+        "use_visible",
+        "use_active_collection",
+        "object_types",
+        "filter_glob",
+    }
+)
+
 _INVALID = re.compile(r"[^A-Za-z0-9_]+")
 _REPEATED = re.compile(r"_{2,}")
+_INVALID_PATH_CHARS = set(':*?"<>|')
 
 
 def sanitize_asset_name(name, fallback="Unnamed"):
@@ -37,9 +58,9 @@ def asset_name(collection_name, asset_type, add_prefix, override=""):
 def normalize_engine_path(path):
     value = (path or "").strip().replace("\\", "/")
     if not value:
-        value = "/Game/Interchange"
-    if value.startswith("/Content/"):
-        value = "/Game/" + value[len("/Content/"):]
+        raise ValueError("Choose an export folder inside Unreal Content")
+    if any(ch in _INVALID_PATH_CHARS for ch in value):
+        raise ValueError("Engine path contains invalid characters")
     if not value.startswith("/"):
         value = "/" + value
     parts = []
@@ -49,8 +70,10 @@ def normalize_engine_path(path):
         if part == "..":
             raise ValueError("Engine path cannot contain '..'")
         parts.append(part)
-    if not parts or parts[0].lower() != "game":
-        raise ValueError("Engine path must start with /Game")
+    if not parts:
+        raise ValueError("Choose an export folder inside Unreal Content")
+    if parts[0].lower() in ("game", "content"):
+        parts[0] = "Game"
     return "/" + "/".join(parts)
 
 
@@ -61,12 +84,21 @@ def _fallback_export_folder():
     return os.path.expanduser("~")
 
 
+def _abspath(path):
+    if bpy is not None:
+        return bpy.path.abspath(path)
+    if path.startswith("//"):
+        return ""
+    return os.path.abspath(path)
+
+
 def resolve_source_dir(source_dir):
-    folder = os.path.expanduser(bpy.path.abspath((source_dir or "//").strip()))
+    raw = (source_dir or "//").strip()
+    folder = os.path.expanduser(_abspath(raw))
     if not folder:
         folder = _fallback_export_folder()
     elif not os.path.isabs(folder):
-        base = os.path.expanduser(bpy.path.abspath("//")) or _fallback_export_folder()
+        base = os.path.expanduser(_abspath("//")) or _fallback_export_folder()
         folder = os.path.join(base, folder)
     return folder
 
@@ -81,33 +113,238 @@ def unique_asset_name(name, used):
     return candidate
 
 
-def engine_path_from_folder(folder, content_dir=""):
+def is_within(path, parent):
+    try:
+        base = os.path.abspath(parent).lower()
+        return os.path.commonpath([os.path.abspath(path).lower(), base]) == base
+    except ValueError:
+        return False
+
+
+def _find_plugin_content_dir(plugins_dir, plugin_name):
+    direct = os.path.join(plugins_dir, plugin_name, "Content")
+    if os.path.isdir(direct):
+        return direct
+    target_lower = plugin_name.lower()
+    base_depth = plugins_dir.rstrip(os.sep).count(os.sep)
+    for root, dirs, _ in os.walk(plugins_dir):
+        depth = root.rstrip(os.sep).count(os.sep) - base_depth
+        if depth >= 3:
+            dirs[:] = []
+            continue
+        for d in dirs:
+            if d.lower() == target_lower:
+                candidate = os.path.join(root, d, "Content")
+                if os.path.isdir(candidate):
+                    return candidate
+    return ""
+
+
+def engine_path_from_folder(folder, content_dir="", project_root=""):
     folder = os.path.normpath(os.path.expanduser(folder or ""))
-    if content_dir:
-        content = os.path.normpath(content_dir)
-        try:
-            base = os.path.abspath(content).lower()
-            if os.path.commonpath([os.path.abspath(folder).lower(), base]) == base:
-                relative = os.path.relpath(folder, content)
-                return "/Game" + ("" if relative == "." else "/" + relative.replace("\\", "/"))
-        except ValueError:
-            pass
-    parts = folder.replace("\\", "/").split("/")
+    effective_content = content_dir or (
+        os.path.join(project_root, "Content") if project_root else ""
+    )
+    if effective_content and is_within(folder, effective_content):
+        relative = os.path.relpath(folder, effective_content)
+        return "/Game" + ("" if relative == "." else "/" + relative.replace("\\", "/"))
+
+    if project_root:
+        plugins_dir = os.path.join(os.path.normpath(project_root), "Plugins")
+        if is_within(folder, plugins_dir):
+            relative = os.path.relpath(folder, plugins_dir)
+            if relative != ".":
+                rel_parts = [p for p in relative.replace("\\", "/").split("/") if p]
+                for index in range(len(rel_parts) - 1, 0, -1):
+                    if rel_parts[index].lower() == "content":
+                        plugin_name = rel_parts[index - 1]
+                        rest = rel_parts[index + 1:]
+                        return "/" + plugin_name + ("/" + "/".join(rest) if rest else "")
+
+    parts = [part for part in folder.replace("\\", "/").split("/") if part]
     for index in range(len(parts) - 1, -1, -1):
         if parts[index].lower() == "content":
-            rest = [part for part in parts[index + 1:] if part]
+            rest = parts[index + 1:]
+            has_plugins = any(p.lower() == "plugins" for p in parts[:index])
+            if has_plugins and index >= 1:
+                plugin_name = parts[index - 1]
+                return "/" + plugin_name + ("/" + "/".join(rest) if rest else "")
             return "/Game" + ("/" + "/".join(rest) if rest else "")
-    raise ValueError("Select a folder inside your Unreal project's Content folder")
+    raise ValueError(
+        "Select a folder inside your Unreal project's Content or Plugins Content folder"
+    )
 
 
-def engine_folder_hint(engine_path, content_dir):
-    if not content_dir:
+def engine_folder_hint(engine_path, content_dir="", project_root=""):
+    raw = (engine_path or "").strip().replace("\\", "/")
+    if not raw:
         return ""
-    relative = (engine_path or "").strip()
-    if relative.lower().startswith("/game"):
-        relative = relative[5:]
-    relative = relative.strip("/")
-    candidate = os.path.join(content_dir, *relative.split("/")) if relative else content_dir
-    if os.path.isdir(candidate):
-        return candidate
-    return content_dir if os.path.isdir(content_dir) else ""
+    parts = [part for part in raw.split("/") if part]
+    if not parts:
+        return ""
+    mount = parts[0]
+    rest = parts[1:]
+
+    if mount.lower() == "game":
+        base_dir = content_dir or (
+            os.path.join(project_root, "Content") if project_root else ""
+        )
+        if not base_dir:
+            return ""
+        candidate = os.path.join(base_dir, *rest) if rest else base_dir
+        if os.path.isdir(candidate):
+            return candidate
+        return base_dir if os.path.isdir(base_dir) else ""
+
+    if project_root:
+        plugins_dir = os.path.join(os.path.normpath(project_root), "Plugins")
+        if os.path.isdir(plugins_dir):
+            plugin_content = _find_plugin_content_dir(plugins_dir, mount)
+            if plugin_content:
+                candidate = os.path.join(plugin_content, *rest) if rest else plugin_content
+                if os.path.isdir(candidate):
+                    return candidate
+                return plugin_content
+    return ""
+
+
+def preset_display_name(filepath):
+    if bpy is not None and hasattr(bpy, "path"):
+        return bpy.path.display_name_from_filepath(filepath)
+    stem = os.path.splitext(os.path.basename(filepath))[0]
+    return stem.replace("_", " ").strip() or stem
+
+
+def discover_fbx_presets(search_dirs=None):
+    if search_dirs is None:
+        if bpy is not None and hasattr(bpy, "utils") and hasattr(bpy.utils, "preset_paths"):
+            search_dirs = bpy.utils.preset_paths(FBX_PRESET_SUBDIR)
+        else:
+            search_dirs = []
+
+    seen = set()
+    presets = []
+    for directory in search_dirs:
+        if not directory or not os.path.isdir(directory):
+            continue
+        try:
+            entries = os.listdir(directory)
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.startswith(".") or entry == "__init__.py":
+                continue
+            if not entry.lower().endswith(".py"):
+                continue
+            filepath = os.path.join(directory, entry)
+            if not os.path.isfile(filepath):
+                continue
+            key = os.path.normcase(os.path.abspath(filepath))
+            if key in seen:
+                continue
+            seen.add(key)
+            presets.append((filepath, preset_display_name(filepath)))
+
+    presets.sort(key=lambda item: (item[1].lower(), item[0].lower()))
+    return presets
+
+
+def _is_active_operator_expr(node):
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "active_operator"
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "context"
+        and isinstance(node.value.value, ast.Name)
+        and node.value.value.id == "bpy"
+    )
+
+
+def _safe_eval_preset_value(node):
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "set"
+        and not node.args
+        and not node.keywords
+    ):
+        return set()
+    return ast.literal_eval(node)
+
+
+def load_fbx_preset(filepath):
+    with open(filepath, "r", encoding="utf-8") as handle:
+        tree = ast.parse(handle.read(), filename=filepath)
+
+    op_vars = {"op"}
+    values = {}
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.Assign):
+            continue
+        if _is_active_operator_expr(stmt.value):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    op_vars.add(target.id)
+            continue
+        for target in stmt.targets:
+            if not isinstance(target, ast.Attribute):
+                continue
+            is_op_target = (
+                isinstance(target.value, ast.Name) and target.value.id in op_vars
+            ) or _is_active_operator_expr(target.value)
+            if not is_op_target:
+                continue
+            try:
+                values[target.attr] = _safe_eval_preset_value(stmt.value)
+            except (ValueError, SyntaxError, TypeError):
+                continue
+    return values
+
+
+def build_fbx_export_kwargs(filepath, collection_name, options, valid_keys=None):
+    kwargs = {
+        "use_mesh_modifiers": True,
+        "global_scale": options["export_scale"],
+        "apply_unit_scale": True,
+        "apply_scale_options": "FBX_SCALE_ALL",
+        "axis_forward": options["axis_forward"],
+        "axis_up": options["axis_up"],
+        "use_space_transform": True,
+        "bake_space_transform": False,
+        "mesh_smooth_type": options["smoothing"],
+        "use_triangles": options["triangulate"],
+        "use_tspace": options["generate_tangents"],
+        "use_custom_props": False,
+        "bake_anim": False,
+        "path_mode": "STRIP",
+        "embed_textures": False,
+    }
+
+    preset_path = (options.get("fbx_preset") or "").strip()
+    if preset_path and preset_path != FBX_PRESET_DEFAULT:
+        if not os.path.isfile(preset_path):
+            raise RuntimeError("FBX export preset not found: '{}'".format(preset_path))
+        preset_values = load_fbx_preset(preset_path)
+        for key, value in preset_values.items():
+            if key in LOCKED_FBX_KEYS:
+                continue
+            if valid_keys is not None and key not in valid_keys:
+                continue
+            kwargs[key] = value
+
+    kwargs.update(
+        {
+            "filepath": filepath,
+            "check_existing": False,
+            "collection": collection_name,
+            "batch_mode": "OFF",
+            "use_selection": False,
+            "use_visible": False,
+            "use_active_collection": False,
+            "object_types": {"MESH"},
+        }
+    )
+
+    if valid_keys is not None:
+        kwargs = {k: v for k, v in kwargs.items() if k in valid_keys}
+    return kwargs

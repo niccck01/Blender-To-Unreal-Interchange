@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Interchange - Blender to Unreal",
     "author": "Interchange contributors",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar > Unreal Interchange",
     "description": "Export the selected collection as a static mesh into a running Unreal Engine editor",

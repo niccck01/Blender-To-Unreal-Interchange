@@ -7,9 +7,31 @@ import bpy
 from . import exporter, properties, remote, utils
 from .prefs import get_prefs
 
-_QUEUE = queue.Queue()
-_CANCEL = threading.Event()
 _TIMER_ACTIVE = False
+_ACTIVE_RUN = None
+
+
+class _ActiveRun:
+    def __init__(self, batch=None, remote_job_template=None):
+        self.queue = queue.Queue()
+        self.cancel = threading.Event()
+        self.batch = batch
+        self.remote_job_template = remote_job_template
+
+
+def _remote_options(prefs):
+    return {
+        "group": prefs.multicast_group,
+        "port": prefs.multicast_port,
+        "bind_ip": prefs.multicast_bind_ip,
+        "command_ip": prefs.command_ip,
+        "discover_timeout": prefs.discover_timeout,
+        "command_timeout": prefs.command_timeout,
+        "import_timeout": prefs.import_timeout,
+        "poll_interval": prefs.poll_interval,
+        "save_asset": prefs.save_asset,
+        "pipeline": prefs.import_pipeline,
+    }
 
 
 def _redraw():
@@ -23,7 +45,7 @@ def _redraw():
 
 
 def _drain():
-    global _TIMER_ACTIVE
+    global _TIMER_ACTIVE, _ACTIVE_RUN
 
     try:
         props = bpy.context.scene.ue_interchange
@@ -31,9 +53,65 @@ def _drain():
         _TIMER_ACTIVE = False
         return None
 
+    run = _ACTIVE_RUN
+    if run is None:
+        props.running = False
+        _TIMER_ACTIVE = False
+        return None
+
+    if run.batch is not None:
+        if run.cancel.is_set():
+            run.batch.close()
+            _ACTIVE_RUN = None
+            props.running = False
+            props.status = "Cancelled"
+            props.last_result = "Export cancelled"
+            _redraw()
+            _TIMER_ACTIVE = False
+            return None
+
+        try:
+            more = run.batch.step()
+        except Exception as exc:
+            run.batch.close()
+            _ACTIVE_RUN = None
+            props.running = False
+            props.status = "Error"
+            props.last_result = str(exc)
+            _redraw()
+            _TIMER_ACTIVE = False
+            return None
+
+        props.status = "Exporting FBX {}/{}...".format(run.batch.index, run.batch.total)
+        if more:
+            _redraw()
+            return 0.02
+
+        exported = list(run.batch.exported)
+        run.batch.close()
+        run.batch = None
+        if not exported:
+            _ACTIVE_RUN = None
+            props.running = False
+            props.status = "Error"
+            props.last_result = "Nothing was exported"
+            _redraw()
+            _TIMER_ACTIVE = False
+            return None
+
+        job = dict(run.remote_job_template)
+        job["items"] = exported
+        props.status = "Sending {} asset(s) to Unreal...".format(len(exported))
+        threading.Thread(
+            target=_export_worker, args=(job, run.queue, run.cancel), daemon=True
+        ).start()
+        _redraw()
+        return 0.1
+
+    finished = False
     try:
         while True:
-            kind, payload = _QUEUE.get_nowait()
+            kind, payload = run.queue.get_nowait()
             if kind == "status":
                 props.status = str(payload)
             elif kind == "nodes":
@@ -41,27 +119,15 @@ def _drain():
                 known = [node.get("id") for node in payload]
                 if props.target_node not in known:
                     props.target_node = "__auto__"
-                selected = next(
-                    (node for node in payload if node.get("id") == props.target_node),
-                    None,
-                )
-                if selected is None:
-                    selected = next(
-                        (node for node in payload if node.get("project_root")), None
-                    )
-                if selected and selected.get("project_root"):
-                    properties.set_content_dir(
-                        os.path.join(str(selected["project_root"]), "Content")
-                    )
-                    properties.apply_engine_folder_hint(props)
+                properties.sync_selected_node(props)
                 props.running = False
                 props.status = "Found {} Unreal Editor{}".format(
                     len(payload), "" if len(payload) == 1 else "s"
                 )
-            elif kind == "content_dir":
+                finished = True
+            elif kind == "project_root":
                 if payload:
-                    properties.set_content_dir(os.path.join(str(payload), "Content"))
-                    properties.apply_engine_folder_hint(props)
+                    properties.set_project_root(str(payload))
             elif kind == "done":
                 props.running = False
                 assets = payload.get("assets") or []
@@ -80,17 +146,20 @@ def _drain():
                         text, "; ".join(str(line) for line in log_lines[:3])
                     )
                 props.last_result = text.strip(" |")
+                finished = True
             elif kind == "error":
                 props.running = False
                 props.status = "Error"
                 props.last_result = str(payload)
+                finished = True
     except queue.Empty:
         pass
 
     _redraw()
 
-    if props.running:
+    if not finished and props.running:
         return 0.15
+    _ACTIVE_RUN = None
     _TIMER_ACTIVE = False
     return None
 
@@ -99,29 +168,29 @@ def _start_timer():
     global _TIMER_ACTIVE
     if not _TIMER_ACTIVE:
         _TIMER_ACTIVE = True
-        bpy.app.timers.register(_drain, first_interval=0.1)
+        bpy.app.timers.register(_drain, first_interval=0.05)
 
 
-def _discover_worker(prefs):
+def _discover_worker(discover_options, out_queue):
     try:
         nodes = remote.discover(
-            group=prefs.multicast_group,
-            port=prefs.multicast_port,
-            bind_ip=prefs.multicast_bind_ip,
-            timeout=prefs.discover_timeout,
+            group=discover_options["group"],
+            port=discover_options["port"],
+            bind_ip=discover_options["bind_ip"],
+            timeout=discover_options["discover_timeout"],
         )
-        _QUEUE.put(("nodes", [node.as_dict() for node in nodes]))
+        out_queue.put(("nodes", [node.as_dict() for node in nodes]))
     except Exception as exc:
-        _QUEUE.put(("error", str(exc)))
+        out_queue.put(("error", str(exc)))
 
 
-def _export_worker(job):
+def _export_worker(job, out_queue, cancel):
     try:
-        remote.run_job(job, _QUEUE, _CANCEL)
+        remote.run_job(job, out_queue, cancel)
     except remote.Cancelled:
-        _QUEUE.put(("error", "Cancelled - Unreal may still finish the current import"))
+        out_queue.put(("error", "Cancelled - Unreal may still finish the current import"))
     except Exception as exc:
-        _QUEUE.put(("error", str(exc)))
+        out_queue.put(("error", str(exc)))
 
 
 class UE_OT_find_engines(bpy.types.Operator):
@@ -130,16 +199,27 @@ class UE_OT_find_engines(bpy.types.Operator):
     bl_description = "Search this PC for running Unreal editors with Remote Execution enabled"
 
     def execute(self, context):
+        global _ACTIVE_RUN
         props = context.scene.ue_interchange
         prefs = get_prefs(context)
-        if props.running:
+        if props.running or _ACTIVE_RUN is not None:
             self.report({'WARNING'}, "Another operation is already running")
             return {'CANCELLED'}
 
+        discover_options = {
+            "group": prefs.multicast_group,
+            "port": prefs.multicast_port,
+            "bind_ip": prefs.multicast_bind_ip,
+            "discover_timeout": prefs.discover_timeout,
+        }
+        run = _ActiveRun()
+        _ACTIVE_RUN = run
         props.running = True
         props.status = "Searching for Unreal editors..."
         _start_timer()
-        threading.Thread(target=_discover_worker, args=(prefs,), daemon=True).start()
+        threading.Thread(
+            target=_discover_worker, args=(discover_options, run.queue), daemon=True
+        ).start()
         return {'FINISHED'}
 
 
@@ -153,9 +233,10 @@ class UE_OT_export_selected(bpy.types.Operator):
         return context.mode == 'OBJECT'
 
     def execute(self, context):
+        global _ACTIVE_RUN
         props = context.scene.ue_interchange
         prefs = get_prefs(context)
-        if props.running:
+        if props.running or _ACTIVE_RUN is not None:
             self.report({'WARNING'}, "Another operation is already running")
             return {'CANCELLED'}
         if not getattr(bpy.app, "online_access", True):
@@ -168,6 +249,8 @@ class UE_OT_export_selected(bpy.types.Operator):
         try:
             dest_path = utils.normalize_engine_path(props.engine_path)
         except ValueError as exc:
+            props.status = "Error"
+            props.last_result = str(exc)
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
 
@@ -190,6 +273,7 @@ class UE_OT_export_selected(bpy.types.Operator):
             "apply_location": props.apply_location,
             "apply_rotation": props.apply_rotation,
             "apply_scale": props.apply_scale,
+            "fbx_preset": props.fbx_preset,
             "export_scale": prefs.export_scale,
             "axis_forward": prefs.axis_forward,
             "axis_up": prefs.axis_up,
@@ -197,39 +281,58 @@ class UE_OT_export_selected(bpy.types.Operator):
             "triangulate": prefs.triangulate,
             "generate_tangents": prefs.generate_tangents,
         }
+        remote_template = {
+            "dest_path": dest_path,
+            "node_id": props.target_node,
+            "options": _remote_options(prefs),
+        }
 
-        props.status = "Exporting FBX..."
+        if props.combine:
+            props.status = "Exporting FBX..."
+            try:
+                exported = exporter.export_collection(props.collection, export_options)
+            except Exception as exc:
+                props.status = "Error"
+                props.last_result = str(exc)
+                self.report({'ERROR'}, "FBX export failed: {}".format(exc))
+                return {'CANCELLED'}
+
+            run = _ActiveRun()
+            _ACTIVE_RUN = run
+            props.running = True
+            props.status = "Sending {} asset(s) to Unreal...".format(len(exported))
+            _start_timer()
+            job = dict(remote_template)
+            job["items"] = exported
+            threading.Thread(
+                target=_export_worker, args=(job, run.queue, run.cancel), daemon=True
+            ).start()
+            return {'FINISHED'}
+
         try:
-            exported = exporter.export_collection(props.collection, export_options)
+            batch = exporter.BatchExportSession(props.collection, export_options)
         except Exception as exc:
             props.status = "Error"
             props.last_result = str(exc)
             self.report({'ERROR'}, "FBX export failed: {}".format(exc))
             return {'CANCELLED'}
 
-        _QUEUE.queue.clear()
-        _CANCEL.clear()
+        run = _ActiveRun(batch=batch, remote_job_template=remote_template)
+        _ACTIVE_RUN = run
         props.running = True
-        props.status = "Sending {} asset(s) to Unreal...".format(len(exported))
+        props.status = "Exporting FBX 0/{}...".format(batch.total)
         _start_timer()
+        return {'FINISHED'}
 
-        job = {
-            "items": exported,
-            "dest_path": dest_path,
-            "node_id": props.target_node,
-            "options": {
-                "group": prefs.multicast_group,
-                "port": prefs.multicast_port,
-                "bind_ip": prefs.multicast_bind_ip,
-                "command_ip": prefs.command_ip,
-                "discover_timeout": prefs.discover_timeout,
-                "command_timeout": prefs.command_timeout,
-                "import_timeout": prefs.import_timeout,
-                "poll_interval": prefs.poll_interval,
-                "save_asset": prefs.save_asset,
-            },
-        }
-        threading.Thread(target=_export_worker, args=(job,), daemon=True).start()
+
+class UE_OT_refresh_presets(bpy.types.Operator):
+    bl_idname = "ue_interchange.refresh_presets"
+    bl_label = "Refresh FBX Presets"
+    bl_description = "Reload Blender FBX export presets from disk"
+
+    def execute(self, context):
+        properties.refresh_fbx_presets()
+        _redraw()
         return {'FINISHED'}
 
 
@@ -239,12 +342,57 @@ class UE_OT_cancel_export(bpy.types.Operator):
     bl_description = "Stop waiting for Unreal"
 
     def execute(self, context):
-        _CANCEL.set()
+        if _ACTIVE_RUN is not None:
+            _ACTIVE_RUN.cancel.set()
         context.scene.ue_interchange.status = "Cancelling..."
         return {'FINISHED'}
 
 
-_classes = (UE_OT_find_engines, UE_OT_export_selected, UE_OT_cancel_export)
+class UE_OT_browse_engine_folder(bpy.types.Operator):
+    bl_idname = "ue_interchange.browse_engine_folder"
+    bl_label = "Select Unreal Content Folder"
+    bl_description = "Browse folders inside the connected Unreal project's Content directory"
+
+    directory: bpy.props.StringProperty(subtype='DIR_PATH')
+    filter_folder: bpy.props.BoolProperty(default=True, options={'HIDDEN'})
+    filter_glob: bpy.props.StringProperty(default="*.uasset;*.umap", options={'HIDDEN'})
+
+    def invoke(self, context, event):
+        content_dir = properties.CONTENT_DIR
+        if not content_dir or not os.path.isdir(content_dir):
+            self.report({'WARNING'}, "Connect to an Unreal editor first")
+            return {'CANCELLED'}
+        props = context.scene.ue_interchange
+        start = content_dir
+        if (
+            props.engine_folder
+            and os.path.isdir(props.engine_folder)
+            and utils.is_within(props.engine_folder, content_dir)
+        ):
+            start = props.engine_folder
+        self.directory = start.rstrip("\\/") + os.sep
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        selected = os.path.normpath(self.directory)
+        if not properties.CONTENT_DIR or not utils.is_within(selected, properties.CONTENT_DIR):
+            self.report(
+                {'ERROR'},
+                "Select a folder inside the connected Unreal project's Content folder",
+            )
+            return {'CANCELLED'}
+        context.scene.ue_interchange.engine_folder = selected
+        return {'FINISHED'}
+
+
+_classes = (
+    UE_OT_find_engines,
+    UE_OT_browse_engine_folder,
+    UE_OT_refresh_presets,
+    UE_OT_export_selected,
+    UE_OT_cancel_export,
+)
 
 
 def register():
@@ -253,7 +401,7 @@ def register():
 
 
 def unregister():
-    global _TIMER_ACTIVE
+    global _TIMER_ACTIVE, _ACTIVE_RUN
 
     try:
         if bpy.app.timers.is_registered(_drain):
@@ -261,7 +409,11 @@ def unregister():
     except Exception:
         pass
     _TIMER_ACTIVE = False
-    _CANCEL.set()
+    if _ACTIVE_RUN is not None:
+        _ACTIVE_RUN.cancel.set()
+        if _ACTIVE_RUN.batch is not None:
+            _ACTIVE_RUN.batch.close()
+        _ACTIVE_RUN = None
 
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)

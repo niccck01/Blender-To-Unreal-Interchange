@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "unreal_interchange"
-version = "1.0.0"
+version = "1.1.0"
 name = "Interchange - Blender to Unreal"
 tagline = "One-click static mesh export to a running Unreal Engine editor"
 maintainer = "Interchange contributors"
@@ -25,4 +25,5 @@ paths_exclude_pattern = [
   "/dist/",
   "/build/",
   "/.commandcode/",
+  "/tests/",
 ]

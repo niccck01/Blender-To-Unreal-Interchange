@@ -68,6 +68,10 @@ def _status(props, context):
         return ("Enable online access in Preferences > System", 'ERROR', True)
     if context.mode != 'OBJECT':
         return ("Switch to Object Mode to export", 'ERROR', True)
+    if not properties.CONTENT_DIR and not props.engine_path.strip():
+        return ("Click refresh to connect to a running Unreal Editor", 'INFO', False)
+    if not props.engine_path.strip():
+        return ("Choose an export folder inside Unreal Content", 'INFO', True)
     if props.collection is None:
         return ("Select a collection to export", 'INFO', False)
     meshes = [obj for obj in props.collection.all_objects if obj.type == 'MESH']
@@ -87,9 +91,26 @@ def _status(props, context):
     )
 
 
-def _draw_target(layout, props):
+def _collapsible_box(layout, props, prop_name, title, icon):
     box = layout.box()
-    box.label(text="Target Connection", icon='TRACKER')
+    expanded = getattr(props, prop_name)
+    row = box.row(align=True)
+    row.alignment = 'LEFT'
+    row.prop(
+        props,
+        prop_name,
+        text="",
+        icon='DISCLOSURE_TRI_DOWN' if expanded else 'DISCLOSURE_TRI_RIGHT',
+        emboss=False,
+    )
+    row.prop(props, prop_name, text=title, icon=icon, emboss=False)
+    return box, expanded
+
+
+def _draw_target(layout, props):
+    box, expanded = _collapsible_box(layout, props, "show_target", "Target Connection", 'TRACKER')
+    if not expanded:
+        return
 
     row = box.row()
     split = row.split(factor=0.5)
@@ -119,11 +140,9 @@ def _draw_target(layout, props):
 
 
 def _draw_asset_naming(layout, props):
-    if props.combine and not props.override_name:
-        properties._sync_asset_name(props)
-
-    box = layout.box()
-    box.label(text="Asset & Naming", icon='PACKAGE')
+    box, expanded = _collapsible_box(layout, props, "show_asset_naming", "Asset & Naming", 'PACKAGE')
+    if not expanded:
+        return
 
     row = box.row(align=True)
     left = row.column(align=True)
@@ -142,12 +161,19 @@ def _draw_asset_naming(layout, props):
     custom.prop(props, "override_name")
 
     if props.combine:
+        collection_name = props.collection.name if props.collection else ""
         grid = box.grid_flow(row_major=True, columns=2, align=True)
         grid.label(text="Asset Name")
-        grid.prop(props, "asset_name", text="")
+        if props.override_name:
+            grid.prop(props, "asset_name", text="")
+            override = props.asset_name
+        else:
+            preview = utils.asset_name(
+                collection_name, props.asset_type, props.add_prefix
+            )
+            grid.label(text=preview)
+            override = ""
 
-        collection_name = props.collection.name if props.collection else ""
-        override = props.asset_name if props.override_name else ""
         prefix, base = utils.asset_name_parts(
             collection_name, props.asset_type, props.add_prefix, override
         )
@@ -178,14 +204,16 @@ def _draw_asset_naming(layout, props):
 
 
 def _draw_paths(layout, props):
-    box = layout.box()
-    box.label(text="Paths & Destination", icon='LINKED')
+    box, expanded = _collapsible_box(layout, props, "show_paths", "Paths & Destination", 'LINKED')
+    if not expanded:
+        return
 
     grid = box.grid_flow(row_major=True, columns=2, align=True)
-    grid.label(text="Engine Path")
-    grid.prop(props, "engine_path", text="")
     grid.label(text="Engine Folder")
-    grid.prop(props, "engine_folder", text="")
+    folder_row = grid.row(align=True)
+    folder_row.enabled = bool(properties.CONTENT_DIR)
+    folder_row.prop(props, "engine_folder", text="")
+    folder_row.operator("ue_interchange.browse_engine_folder", text="", icon='FILE_FOLDER')
     grid.label(text="Source Folder")
     grid.prop(props, "source_dir", text="")
 
@@ -198,8 +226,14 @@ def _draw_paths(layout, props):
 
 
 def _draw_export_settings(layout, props):
-    box = layout.box()
-    box.label(text="Export Settings", icon='SETTINGS')
+    box, expanded = _collapsible_box(layout, props, "show_export_settings", "Export Settings", 'SETTINGS')
+    if not expanded:
+        return
+
+    box.label(text="FBX Preset")
+    preset_row = box.row(align=True)
+    preset_row.prop(props, "fbx_preset", text="")
+    preset_row.operator("ue_interchange.refresh_presets", text="", icon='FILE_REFRESH')
 
     box.label(text="Mesh Options")
     box.prop(props, "combine")
@@ -213,13 +247,22 @@ def _draw_export_settings(layout, props):
 
 
 def _draw_actions(layout, context, props):
-    box = layout.box()
-    box.label(text="Actions & Configuration", icon='TOOL_SETTINGS')
+    box, expanded = _collapsible_box(layout, props, "show_actions", "Actions & Configuration", 'TOOL_SETTINGS')
+    if not expanded:
+        return
 
+    has_meshes = bool(
+        props.collection and any(obj.type == 'MESH' for obj in props.collection.all_objects)
+    )
     column = box.column()
-    column.enabled = not props.running and context.mode == 'OBJECT'
+    column.enabled = (
+        not props.running
+        and context.mode == 'OBJECT'
+        and bool(props.engine_path.strip())
+        and has_meshes
+    )
     column.operator("ue_interchange.export_selected", text="Export to Unreal", icon='EXPORT')
-    column.operator(
+    box.operator(
         "preferences.addon_show", text="Add-on Settings", icon='PREFERENCES'
     ).module = __package__
 

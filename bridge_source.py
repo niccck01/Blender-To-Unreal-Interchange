@@ -4,13 +4,23 @@ SOURCE = r'''
 """Unreal-side bridge for the Blender Interchange add-on (generated file)."""
 import time
 import traceback
+import uuid
 
 import unreal
 
-BRIDGE_VERSION = 3
+BRIDGE_VERSION = 4
 _JOB_TIMEOUT_SECONDS = 900.0
 
-_jobs = {}
+_jobs = globals().get("_jobs")
+if not isinstance(_jobs, dict):
+    _jobs = {}
+
+_old_handle = globals().get("_tick_handle")
+if _old_handle is not None:
+    try:
+        unreal.unregister_slate_post_tick_callback(_old_handle)
+    except Exception:
+        pass
 _tick_handle = None
 
 
@@ -31,8 +41,18 @@ def _ensure_ticker():
             _log("Could not register the Slate tick callback: " + traceback.format_exc())
 
 
-def _tick(delta_seconds):
+def _unregister_ticker():
     global _tick_handle
+    handle = _tick_handle
+    _tick_handle = None
+    if handle is not None:
+        try:
+            unreal.unregister_slate_post_tick_callback(handle)
+        except Exception:
+            pass
+
+
+def _tick(delta_seconds):
     try:
         pending = False
         for job in list(_jobs.values()):
@@ -58,7 +78,7 @@ def _tick(delta_seconds):
                 job["errors"].append("{}: {}".format(type(exc).__name__, exc))
                 _log(traceback.format_exc())
         if not pending:
-            _tick_handle = None
+            _unregister_ticker()
             return False
     except Exception:
         _log(traceback.format_exc())
@@ -71,6 +91,11 @@ def _complete_job(job):
         if entry["state"] == "failed" and entry["error"]:
             job["errors"].append(entry["error"])
     job["state"] = "done" if job["assets"] else "failed"
+    if job["assets"]:
+        try:
+            unreal.EditorAssetLibrary.sync_browser_to_objects(job["assets"])
+        except Exception:
+            pass
     _log("{} asset(s) imported, {} failure(s)".format(len(job["assets"]), len(job["errors"])))
 
 
@@ -93,35 +118,31 @@ def _finalize_entry(job, entry):
     dest_path = entry["dest_path"].rstrip("/")
     dest_name = entry["dest_name"]
     target_path = dest_path + "/" + dest_name
+    primary_path = primary.get_path_name().split(".")[0]
 
     if primary.get_name() != dest_name:
-        if job.get("replace") and unreal.EditorAssetLibrary.does_asset_exist(target_path):
-            try:
-                unreal.EditorAssetLibrary.delete_asset(target_path)
-                job["log"].append("Removed the previous asset at " + target_path)
-            except Exception as exc:
-                job["log"].append("Could not remove the previous asset: " + str(exc))
-        try:
-            unreal.EditorAssetLibrary.rename_asset(
-                primary.get_path_name().split(".")[0], target_path
+        if unreal.EditorAssetLibrary.does_asset_exist(target_path):
+            job["log"].append(
+                "Imported as '{}' because '{}' already exists (skipped delete to preserve references)".format(
+                    primary.get_name(), target_path
+                )
             )
-        except Exception as exc:
-            job["log"].append("Rename failed: " + str(exc))
-
-    if unreal.EditorAssetLibrary.does_asset_exist(target_path):
-        asset_path = target_path
+            asset_path = primary_path
+        else:
+            try:
+                unreal.EditorAssetLibrary.rename_asset(primary_path, target_path)
+                asset_path = target_path if unreal.EditorAssetLibrary.does_asset_exist(target_path) else primary_path
+            except Exception as exc:
+                job["log"].append("Rename failed: " + str(exc))
+                asset_path = primary_path
     else:
-        asset_path = primary.get_path_name().split(".")[0]
+        asset_path = target_path if unreal.EditorAssetLibrary.does_asset_exist(target_path) else primary_path
 
     if job.get("save", True):
         try:
             unreal.EditorAssetLibrary.save_asset(asset_path, only_if_is_dirty=False)
         except Exception as exc:
             job["log"].append("Save failed: " + str(exc))
-    try:
-        unreal.EditorAssetLibrary.sync_browser_to_objects([asset_path])
-    except Exception:
-        pass
 
     entry["asset_path"] = asset_path
     entry["state"] = "done"
@@ -134,8 +155,8 @@ def _prune_jobs():
             _jobs.pop(key, None)
 
 
-def start_import_batch(entries, replace=True, save=True):
-    job_id = "job_{}".format(int(time.time() * 1000))
+def start_import_batch(entries, replace=True, save=True, pipeline=""):
+    job_id = "job_{}_{}".format(int(time.time() * 1000), uuid.uuid4().hex[:6])
     job = {
         "state": "importing",
         "entries": [],
@@ -151,10 +172,29 @@ def start_import_batch(entries, replace=True, save=True):
 
     tasks = []
     try:
+        missing = sorted({
+            item[1] for item in entries
+            if not unreal.EditorAssetLibrary.does_directory_exist(item[1])
+        })
+        if missing:
+            raise RuntimeError(
+                "Destination folder does not exist in Unreal: {}. Choose an existing folder.".format(
+                    ", ".join(missing)
+                )
+            )
+
+        use_pipeline = False
+        if pipeline:
+            package = pipeline.split(".")[0]
+            if unreal.EditorAssetLibrary.does_asset_exist(package):
+                use_pipeline = True
+            else:
+                job["log"].append(
+                    "Interchange pipeline '{}' not found; using the engine default".format(pipeline)
+                )
+
         for item in entries:
             fbx_path, dest_path, dest_name = item[0], item[1], item[2]
-            if not unreal.EditorAssetLibrary.does_directory_exist(dest_path):
-                unreal.EditorAssetLibrary.make_directory(dest_path)
 
             task = unreal.AssetImportTask()
             task.filename = fbx_path
@@ -164,6 +204,10 @@ def start_import_batch(entries, replace=True, save=True):
             task.replace_existing = bool(replace)
             task.replace_existing_settings = True
             task.save = False
+            if use_pipeline:
+                override = unreal.InterchangePipelineStackOverride()
+                override.override_pipelines = [unreal.SoftObjectPath(pipeline)]
+                task.options = override
             try:
                 task.async_ = True
             except Exception:
@@ -207,4 +251,8 @@ def status(job_id):
         "total": len(job["entries"]),
         "imported": sum(1 for entry in job["entries"] if entry["state"] == "done"),
     }
+
+
+if any(job.get("state") == "importing" for job in _jobs.values()):
+    _ensure_ticker()
 '''
