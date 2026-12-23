@@ -6,12 +6,16 @@ import types
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if "unreal_interchange" not in sys.modules:
-    pkg = types.ModuleType("unreal_interchange")
+if "tame_toolkit" not in sys.modules:
+    pkg = types.ModuleType("tame_toolkit")
     pkg.__path__ = [ROOT]
-    sys.modules["unreal_interchange"] = pkg
+    sys.modules["tame_toolkit"] = pkg
+if "tame_toolkit.interchange" not in sys.modules:
+    sub = types.ModuleType("tame_toolkit.interchange")
+    sub.__path__ = [os.path.join(ROOT, "interchange")]
+    sys.modules["tame_toolkit.interchange"] = sub
 
-remote = importlib.import_module("unreal_interchange.remote")
+remote = importlib.import_module("tame_toolkit.interchange.remote")
 
 
 class TestRemote(unittest.TestCase):

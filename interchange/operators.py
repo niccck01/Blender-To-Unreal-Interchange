@@ -4,8 +4,7 @@ import threading
 
 import bpy
 
-from . import exporter, properties, remote, utils
-from .prefs import get_prefs
+from . import exporter, get_prefs, properties, remote, utils
 
 _TIMER_ACTIVE = False
 _ACTIVE_RUN = None

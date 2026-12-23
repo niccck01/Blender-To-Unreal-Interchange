@@ -6,12 +6,21 @@ import types
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if "unreal_interchange" not in sys.modules:
-    pkg = types.ModuleType("unreal_interchange")
-    pkg.__path__ = [ROOT]
-    sys.modules["unreal_interchange"] = pkg
 
-utils = importlib.import_module("unreal_interchange.utils")
+
+def _ensure_package():
+    if "tame_toolkit" not in sys.modules:
+        pkg = types.ModuleType("tame_toolkit")
+        pkg.__path__ = [ROOT]
+        sys.modules["tame_toolkit"] = pkg
+    if "tame_toolkit.interchange" not in sys.modules:
+        sub = types.ModuleType("tame_toolkit.interchange")
+        sub.__path__ = [os.path.join(ROOT, "interchange")]
+        sys.modules["tame_toolkit.interchange"] = sub
+
+
+_ensure_package()
+utils = importlib.import_module("tame_toolkit.interchange.utils")
 
 
 class TestUtils(unittest.TestCase):
@@ -203,7 +212,7 @@ class TestUtils(unittest.TestCase):
         self.assertEqual(default_kwargs["global_scale"], 1.0)
         self.assertEqual(default_kwargs["mesh_smooth_type"], "OFF")
         self.assertEqual(default_kwargs["collection"], "MyCol")
-        self.assertEqual(default_kwargs["object_types"], {"MESH"})
+        self.assertEqual(default_kwargs["object_types"], {"MESH", "EMPTY"})
         self.assertEqual(default_kwargs["batch_mode"], "OFF")
         self.assertFalse(default_kwargs["use_selection"])
 
@@ -265,7 +274,7 @@ class TestUtils(unittest.TestCase):
             self.assertFalse(kwargs["use_selection"])
             self.assertFalse(kwargs["use_visible"])
             self.assertFalse(kwargs["use_active_collection"])
-            self.assertEqual(kwargs["object_types"], {"MESH"})
+            self.assertEqual(kwargs["object_types"], {"MESH", "EMPTY"})
             self.assertFalse(kwargs["check_existing"])
 
             with self.assertRaises(RuntimeError):
@@ -352,6 +361,41 @@ class TestUtils(unittest.TestCase):
                 col, selected_only=True, selected_objects=[mesh_outside]
             ),
             [],
+        )
+
+    def test_collision_and_socket_helpers(self):
+        class _FakeObj:
+            def __init__(self, name, obj_type):
+                self.name = name
+                self.type = obj_type
+
+        mesh_a = _FakeObj("SM_Chair", "MESH")
+        col_box = _FakeObj("UBX_SM_Chair_01", "MESH")
+        col_hull = _FakeObj("UCX_SM_Chair_01", "MESH")
+        col_cap = _FakeObj("ucp_chair_02", "MESH")
+        sock = _FakeObj("SOCKET_Seat", "EMPTY")
+        empty = _FakeObj("Helper", "EMPTY")
+
+        self.assertTrue(utils.is_collision_object(col_box))
+        self.assertTrue(utils.is_collision_object(col_hull))
+        self.assertTrue(utils.is_collision_object(col_cap))
+        self.assertFalse(utils.is_collision_object(mesh_a))
+        self.assertFalse(utils.is_collision_object(sock))
+
+        self.assertTrue(utils.is_socket_object(sock))
+        self.assertFalse(utils.is_socket_object(empty))
+        self.assertFalse(utils.is_socket_object(mesh_a))
+
+        self.assertTrue(utils.matches_collision_target("UBX_Chair_01", "Chair"))
+        self.assertTrue(utils.matches_collision_target("UCX_Chair", "Chair"))
+        self.assertTrue(utils.matches_collision_target("USP_Chair_02.001", "Chair"))
+        self.assertFalse(utils.matches_collision_target("UBX_Table_01", "Chair"))
+
+        col = types.SimpleNamespace(all_objects=[mesh_a, col_box, col_hull, sock])
+        self.assertEqual(utils.collection_meshes(col), [mesh_a])
+        self.assertEqual(
+            utils.collection_meshes(col, selected_only=True, selected_objects=[mesh_a, col_box]),
+            [mesh_a],
         )
 
 

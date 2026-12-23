@@ -26,9 +26,24 @@ def ensure_fbx():
 
 def _duplicate(source, temp, created):
     duplicate = source.copy()
-    duplicate.data = source.data.copy()
+    if source.data is not None:
+        duplicate.data = source.data.copy()
     duplicate.parent = None
-    duplicate.matrix_world = source.matrix_world
+    duplicate.matrix_world = source.matrix_world.copy()
+    duplicate.hide_set(False)
+    duplicate.hide_viewport = False
+    duplicate.hide_render = False
+    duplicate.hide_select = False
+    duplicate.name = "__ue_tmp_" + source.name
+    temp.objects.link(duplicate)
+    created.append(duplicate)
+    return duplicate
+
+
+def _duplicate_empty(source, temp, created):
+    duplicate = source.copy()
+    duplicate.parent = None
+    duplicate.matrix_world = source.matrix_world.copy()
     duplicate.hide_set(False)
     duplicate.hide_viewport = False
     duplicate.hide_render = False
@@ -51,13 +66,14 @@ def _discard(obj, created):
 
 
 def _apply_modifiers(objects):
-    if not any(obj.modifiers for obj in objects):
+    mesh_objs = [obj for obj in objects if obj.type == 'MESH']
+    if not mesh_objs or not any(obj.modifiers for obj in mesh_objs):
         return
     with bpy.context.temp_override(
-        active_object=objects[0],
-        object=objects[0],
-        selected_objects=objects,
-        selected_editable_objects=objects,
+        active_object=mesh_objs[0],
+        object=mesh_objs[0],
+        selected_objects=mesh_objs,
+        selected_editable_objects=mesh_objs,
     ):
         bpy.ops.object.convert(target='MESH')
 
@@ -95,8 +111,127 @@ def _apply_transforms(obj, options):
             )
     if had_negative_scale and getattr(obj.data, "flip_normals", None):
         obj.data.flip_normals()
+    pre_zero_loc = obj.location.copy()
     if options.get("zero_location", True):
         obj.location = (0.0, 0.0, 0.0)
+        return -pre_zero_loc
+    return Vector((0.0, 0.0, 0.0))
+
+
+def _gather_mesh_extras(source, collection=None):
+    """Return (colliders, sockets) associated with a single visual mesh."""
+    colliders = []
+    sockets = []
+    seen_col = set()
+    seen_sock = set()
+
+    for child in source.children_recursive:
+        if utils.is_collision_object(child) and child not in seen_col:
+            seen_col.add(child)
+            colliders.append(child)
+        elif utils.is_socket_object(child) and child not in seen_sock:
+            seen_sock.add(child)
+            sockets.append(child)
+
+    if collection is not None:
+        for obj in collection.all_objects:
+            if (
+                obj.parent is None
+                and utils.is_collision_object(obj)
+                and obj not in seen_col
+                and utils.matches_collision_target(obj.name, source.name)
+            ):
+                seen_col.add(obj)
+                colliders.append(obj)
+
+    return colliders, sockets
+
+
+def _gather_collection_extras(collection, meshes):
+    """Return deduplicated (colliders, sockets) for a combined collection export."""
+    colliders = []
+    sockets = []
+    seen_col = set()
+    seen_sock = set()
+
+    def _add(obj):
+        if utils.is_collision_object(obj) and obj not in seen_col:
+            seen_col.add(obj)
+            colliders.append(obj)
+        elif utils.is_socket_object(obj) and obj not in seen_sock:
+            seen_sock.add(obj)
+            sockets.append(obj)
+
+    if collection is not None:
+        for obj in collection.all_objects:
+            _add(obj)
+    for mesh in meshes:
+        for child in mesh.children_recursive:
+            _add(child)
+    return colliders, sockets
+
+
+def _assign_unique_export_names(temp_pairs):
+    """Assign exact object names to temp export objects, temporarily renaming scene conflicts.
+
+    Returns a list of (original_obj, original_name) tuples that must be restored after
+    the temp objects are discarded.
+    """
+    swapped = []
+    counter = 0
+    temp_objs = {obj for obj, _ in temp_pairs}
+    for temp_obj, desired_name in temp_pairs:
+        existing = bpy.data.objects.get(desired_name)
+        if existing is not None and existing is not temp_obj and existing not in temp_objs:
+            orig_name = existing.name
+            placeholder = "__ue_orig_{}_{}".format(counter, orig_name)
+            while placeholder in bpy.data.objects:
+                counter += 1
+                placeholder = "__ue_orig_{}_{}".format(counter, orig_name)
+            existing.name = placeholder
+            swapped.append((existing, orig_name))
+            counter += 1
+        elif existing in temp_objs and existing is not temp_obj:
+            existing.name = "__ue_tmp_swap_{}".format(counter)
+            counter += 1
+
+    for temp_obj, desired_name in temp_pairs:
+        temp_obj.name = desired_name
+    return swapped
+
+
+def _restore_swapped_names(swapped):
+    for obj, orig_name in reversed(swapped):
+        try:
+            obj.name = orig_name
+        except Exception:
+            pass
+
+
+def _build_collider_export_pairs(collider_dups, final_asset_name):
+    counters = {}
+    pairs = []
+    for dup, src in collider_dups:
+        prefix = utils.collision_prefix(src.name) or "UCX_"
+        idx = counters.get(prefix, 0) + 1
+        counters[prefix] = idx
+        pairs.append((dup, "{}{}_{:02d}".format(prefix, final_asset_name, idx)))
+    return pairs
+
+
+def _build_socket_export_pairs(socket_dups):
+    used = set()
+    pairs = []
+    for dup, src in socket_dups:
+        base = utils.strip_blender_suffix(src.name)
+        name = base
+        idx = 2
+        while name.lower() in used:
+            name = "{}_{:02d}".format(base, idx)
+            idx += 1
+        used.add(name.lower())
+        pairs.append((dup, name))
+    return pairs
 
 
 def _fbx_operator_keys():
@@ -141,12 +276,18 @@ def _cleanup(objects, temp_collection, before_meshes):
 
 def _export_combined(collection, meshes, temp, created, options):
     pivot = Vector(getattr(collection, "instance_offset", (0.0, 0.0, 0.0)))
-    for source in meshes:
-        _duplicate(source, temp, created)
-    bpy.context.view_layer.update()
-    _apply_modifiers(created)
+    colliders, sockets = _gather_collection_extras(collection, meshes)
 
-    for dup in list(created):
+    visual_dups = [_duplicate(source, temp, created) for source in meshes]
+    collider_dups = [(_duplicate(src, temp, created), src) for src in colliders]
+    socket_dups = [(_duplicate_empty(src, temp, created), src) for src in sockets]
+    bpy.context.view_layer.update()
+
+    _apply_modifiers(visual_dups)
+    if collider_dups:
+        _apply_modifiers([dup for dup, _ in collider_dups])
+
+    for dup in visual_dups:
         if pivot.length > 0.0:
             dup.matrix_world.translation = dup.matrix_world.translation - pivot
         had_negative_scale = dup.matrix_world.determinant() < 0
@@ -160,21 +301,50 @@ def _export_combined(collection, meshes, temp, created, options):
         if had_negative_scale and getattr(dup.data, "flip_normals", None):
             dup.data.flip_normals()
 
-    target = _join(created)
-    if (
+    restore_pivot = (
         not options.get("zero_location", True)
         and not options.get("apply_location", False)
         and pivot.length > 0.0
-    ):
+    )
+
+    for dup, _src in collider_dups:
+        if pivot.length > 0.0:
+            dup.matrix_world.translation = dup.matrix_world.translation - pivot
+        had_negative_scale = dup.matrix_world.determinant() < 0
+        with bpy.context.temp_override(
+            active_object=dup,
+            object=dup,
+            selected_objects=[dup],
+            selected_editable_objects=[dup],
+        ):
+            bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        if had_negative_scale and getattr(dup.data, "flip_normals", None):
+            dup.data.flip_normals()
+        if restore_pivot:
+            dup.location = dup.location + pivot
+
+    target = _join(visual_dups)
+    if restore_pivot:
         target.location = pivot
 
     name = options["asset_name"]
-    target.name = name
-    target.data.name = name
+    if target.data is not None:
+        target.data.name = name
 
-    filepath = os.path.join(options["source_dir"], name + ".fbx")
-    _write_fbx(filepath, temp, options)
-    return {"asset_name": name, "filepath": filepath}
+    name_pairs = [(target, name)]
+    name_pairs.extend(_build_collider_export_pairs(collider_dups, name))
+    name_pairs.extend(_build_socket_export_pairs(socket_dups))
+
+    swapped = []
+    try:
+        swapped = _assign_unique_export_names(name_pairs)
+        filepath = os.path.join(options["source_dir"], name + ".fbx")
+        _write_fbx(filepath, temp, options)
+        return {"asset_name": name, "filepath": filepath}
+    finally:
+        for obj, _ in name_pairs:
+            _discard(obj, created)
+        _restore_swapped_names(swapped)
 
 
 class BatchExportSession:
@@ -204,6 +374,7 @@ class BatchExportSession:
         ensure_fbx()
         bpy.context.view_layer.update()
 
+        self.collection = collection
         self.options = dict(options)
         names = utils.per_mesh_asset_names(
             [source.name for source in meshes],
@@ -229,21 +400,50 @@ class BatchExportSession:
         source, name = self.plan[self.index]
         undo_enabled = bpy.context.preferences.edit.use_global_undo
         duplicate = None
+        step_dups = []
+        swapped = []
         try:
             bpy.context.preferences.edit.use_global_undo = False
+            colliders, sockets = _gather_mesh_extras(source, self.collection)
+
             duplicate = _duplicate(source, self._temp, self._created)
+            step_dups.append(duplicate)
+            collider_dups = [(_duplicate(src, self._temp, self._created), src) for src in colliders]
+            step_dups.extend(dup for dup, _ in collider_dups)
+            socket_dups = [(_duplicate_empty(src, self._temp, self._created), src) for src in sockets]
+            step_dups.extend(dup for dup, _ in socket_dups)
+
             _apply_modifiers([duplicate])
-            _apply_transforms(duplicate, self.options)
-            duplicate.name = name
-            duplicate.data.name = name
+            if collider_dups:
+                _apply_modifiers([dup for dup, _ in collider_dups])
+
+            world_shift = _apply_transforms(duplicate, self.options)
+            col_options = dict(self.options, zero_location=False)
+            for dup, _src in collider_dups:
+                _apply_transforms(dup, col_options)
+                if world_shift.length > 0.0:
+                    dup.matrix_world.translation = dup.matrix_world.translation + world_shift
+            for dup, _src in socket_dups:
+                if world_shift.length > 0.0:
+                    dup.matrix_world.translation = dup.matrix_world.translation + world_shift
+
+            if duplicate.data is not None:
+                duplicate.data.name = name
+
+            name_pairs = [(duplicate, name)]
+            name_pairs.extend(_build_collider_export_pairs(collider_dups, name))
+            name_pairs.extend(_build_socket_export_pairs(socket_dups))
+            swapped = _assign_unique_export_names(name_pairs)
+
             filepath = os.path.join(self.options["source_dir"], name + ".fbx")
             _write_fbx(filepath, self._temp, self.options)
             self.exported.append({"asset_name": name, "filepath": filepath})
         except Exception as exc:
             raise RuntimeError("Failed to export '{}': {}".format(source.name, exc))
         finally:
-            if duplicate is not None:
-                _discard(duplicate, self._created)
+            for dup in step_dups:
+                _discard(dup, self._created)
+            _restore_swapped_names(swapped)
             bpy.context.preferences.edit.use_global_undo = undo_enabled
 
         self.index += 1
@@ -259,8 +459,9 @@ class BatchExportSession:
 def export_collection(collection, options):
     """Export a collection and return [{"asset_name", "filepath"}, ...].
 
-    Combined mode joins every mesh into one FBX; batch mode writes one FBX per mesh.
-    All work happens on duplicates, so the scene is left untouched.
+    Combined mode joins every visual mesh into one FBX; batch mode writes one FBX per mesh.
+    Associated collision primitives (UBX_/USP_/UCP_/UCX_) and SOCKET_ empties are bundled
+    automatically. All work happens on duplicates, so the scene is left untouched.
     """
     if collection is None:
         raise ValueError("No collection selected")
