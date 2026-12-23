@@ -33,6 +33,12 @@ def _on_panel_location(self, context):
     toolkit_ui.relocate_panels(self.panel_location, self.sidebar_category)
 
 
+def _on_subaddons_changed(self, context):
+    from . import sync_subaddons
+
+    sync_subaddons(context)
+
+
 def get_prefs(context=None):
     context = context or bpy.context
     addon = context.preferences.addons.get(__package__)
@@ -65,6 +71,19 @@ class TameToolkitPreferences(bpy.types.AddonPreferences):
         default="Tame Toolkit",
         description="Name of the 3D Viewport sidebar tab (when shown in the sidebar)",
         update=_on_panel_location,
+    )
+
+    enable_interchange: BoolProperty(
+        name="Unreal Interchange",
+        default=True,
+        description="Enable the Unreal Engine Interchange exporter module",
+        update=_on_subaddons_changed,
+    )
+    enable_static_mesh_toolkit: BoolProperty(
+        name="Static Mesh Toolkit",
+        default=True,
+        description="Enable the Unreal Collision & Socket Generator module",
+        update=_on_subaddons_changed,
     )
 
     export_scale: FloatProperty(
@@ -122,29 +141,35 @@ class TameToolkitPreferences(bpy.types.AddonPreferences):
         row.prop(self, "sidebar_category")
 
         box = layout.box()
-        box.label(text="Unreal Interchange — FBX Export")
-        box.prop(self, "export_scale")
-        box.prop(self, "axis_forward")
-        box.prop(self, "axis_up")
-        box.prop(self, "smoothing")
-        box.prop(self, "triangulate")
-        box.prop(self, "generate_tangents")
-        box.prop(self, "save_asset")
+        box.label(text="Sub-Addons")
+        box.prop(self, "enable_interchange")
+        box.prop(self, "enable_static_mesh_toolkit")
 
-        box = layout.box()
-        box.label(text="Unreal Interchange — Import")
-        box.prop(self, "import_pipeline")
+        if self.enable_interchange:
+            box = layout.box()
+            box.label(text="Unreal Interchange — FBX Export")
+            box.prop(self, "export_scale")
+            box.prop(self, "axis_forward")
+            box.prop(self, "axis_up")
+            box.prop(self, "smoothing")
+            box.prop(self, "triangulate")
+            box.prop(self, "generate_tangents")
+            box.prop(self, "save_asset")
 
-        box = layout.box()
-        box.label(text="Unreal Interchange — Remote Execution Connection")
-        box.prop(self, "multicast_group")
-        box.prop(self, "multicast_port")
-        box.prop(self, "multicast_bind_ip")
-        box.prop(self, "command_ip")
-        box.prop(self, "discover_timeout")
-        box.prop(self, "command_timeout")
-        box.prop(self, "import_timeout")
-        box.prop(self, "poll_interval")
+            box = layout.box()
+            box.label(text="Unreal Interchange — Import")
+            box.prop(self, "import_pipeline")
+
+            box = layout.box()
+            box.label(text="Unreal Interchange — Remote Execution Connection")
+            box.prop(self, "multicast_group")
+            box.prop(self, "multicast_port")
+            box.prop(self, "multicast_bind_ip")
+            box.prop(self, "command_ip")
+            box.prop(self, "discover_timeout")
+            box.prop(self, "command_timeout")
+            box.prop(self, "import_timeout")
+            box.prop(self, "poll_interval")
 
 
 _classes = (TameToolkitPreferences,)

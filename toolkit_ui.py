@@ -19,19 +19,28 @@ TOOLKIT_ITEMS = [
         "Unreal Interchange",
         "Export static meshes to a running Unreal Engine editor",
         'EXPORT',
-        0,
+        1,
     ),
     (
         "STATIC_MESH",
         "Static Mesh Toolkit",
         "Collision and socket generators for Unreal static meshes",
         'MESH_CUBE',
-        1,
+        2,
     ),
 ]
 
 _TOOLKIT_LABELS = {item[0]: item[1] for item in TOOLKIT_ITEMS}
 _TOOLKIT_ICONS = {item[0]: item[3] for item in TOOLKIT_ITEMS}
+_TOOLKIT_VALUES = {item[0]: item[4] for item in TOOLKIT_ITEMS}
+_EMPTY_ENUM_ITEM = (
+    "NONE",
+    "No Modules Enabled",
+    "Enable a sub-addon in Tame Toolkit Preferences",
+    'INFO',
+    0,
+)
+_ENUM_CACHE = []
 
 _TOOLKIT_PANELS = []
 _CURRENT_LOCATION = "SIDEBAR"
@@ -49,20 +58,70 @@ def _addon_version():
     return ""
 
 
+def _enabled_ids(context=None):
+    try:
+        from . import enabled_toolkit_ids
+
+        return enabled_toolkit_ids(context)
+    except Exception:
+        return [item[0] for item in TOOLKIT_ITEMS]
+
+
+def _toolkit_enum_items(self, context):
+    enabled = set(_enabled_ids(context))
+    items = [item for item in TOOLKIT_ITEMS if item[0] in enabled]
+    if not items:
+        items = [_EMPTY_ENUM_ITEM]
+    _ENUM_CACHE[:] = items
+    return _ENUM_CACHE
+
+
+def _redraw_ui():
+    try:
+        wm = getattr(bpy.context, "window_manager", None)
+        if wm is None:
+            return
+        for window in wm.windows:
+            for area in window.screen.areas:
+                if area.type in {'VIEW_3D', 'PROPERTIES'}:
+                    area.tag_redraw()
+    except Exception:
+        pass
+
+
+def sync_active_toolkit(enabled_ids):
+    """Ensure every scene points at an enabled toolkit (or NONE) and redraw panels."""
+    fallback = enabled_ids[0] if enabled_ids else "NONE"
+    allowed_values = {_TOOLKIT_VALUES[tid] for tid in enabled_ids} if enabled_ids else {0}
+    for scene in bpy.data.scenes:
+        props = getattr(scene, "tame_toolkit", None)
+        if props is None:
+            continue
+        current_value = props.get("active_toolkit")
+        if current_value is None or current_value not in allowed_values:
+            props.active_toolkit = fallback
+    _redraw_ui()
+
+
 def is_toolkit_active(context, toolkit_id):
+    enabled = _enabled_ids(context)
+    if toolkit_id not in enabled:
+        return False
     scene = getattr(context, "scene", None)
     props = getattr(scene, "tame_toolkit", None)
     if props is None:
-        return toolkit_id == "INTERCHANGE"
-    return props.active_toolkit == toolkit_id
+        return toolkit_id == enabled[0]
+    active = props.active_toolkit
+    if active not in enabled:
+        return toolkit_id == enabled[0]
+    return active == toolkit_id
 
 
 class TameToolkitSceneProperties(bpy.types.PropertyGroup):
     active_toolkit: EnumProperty(
         name="Active Toolkit",
-        items=TOOLKIT_ITEMS,
-        default="INTERCHANGE",
-        description="Switch between Tame Toolkit modules",
+        items=_toolkit_enum_items,
+        description="Switch between enabled Tame Toolkit modules",
     )
 
 
@@ -97,12 +156,21 @@ class TAME_PT_main(bpy.types.Panel):
         layout.use_property_split = False
         layout.use_property_decorate = False
         props = context.scene.tame_toolkit
+        enabled = _enabled_ids(context)
+        if not enabled:
+            layout.label(text="No sub-addons enabled", icon='INFO')
+            layout.operator(
+                "preferences.addon_show",
+                text="Open Preferences",
+                icon='PREFERENCES',
+            ).module = __package__
+            return
 
         row = layout.row(align=True)
         row.scale_y = 1.35
         row.prop(props, "active_toolkit", expand=True, icon_only=True)
 
-        active = props.active_toolkit
+        active = props.active_toolkit if props.active_toolkit in enabled else enabled[0]
         title_row = layout.row(align=True)
         title_row.label(
             text=_TOOLKIT_LABELS.get(active, active),

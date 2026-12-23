@@ -9,7 +9,7 @@ Each toolkit lives in its own self-contained subpackage so it can be maintained 
 - `toolkit_ui.py` — Root `Tame Toolkit` panel with icon-only top bar switcher and dynamic panel registry.
 - `interchange/` — **Unreal Interchange** (one-click FBX export & live import into a running Unreal Engine editor via Remote Execution).
 - `static_mesh_toolkit/` — **Static Mesh Toolkit** (Unreal collision generator and `SOCKET_` Empty generator).
-- `prefs.py` — Unified add-on preferences (panel location in Sidebar or Properties Editor, FBX export settings, and Unreal Remote Execution options).
+- `prefs.py` — Unified add-on preferences (per-sub-addon enable/disable toggles, panel location in Sidebar or Properties Editor, FBX export settings, and Unreal Remote Execution options).
 
 ## Features
 
