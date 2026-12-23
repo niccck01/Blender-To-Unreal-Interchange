@@ -8,7 +8,15 @@ bl_info = {
     "category": "Import-Export",
 }
 
-from . import interchange, prefs, static_mesh_toolkit, toolkit_ui
+if "toolkit_ui" in locals():
+    import importlib
+
+    importlib.reload(prefs)
+    importlib.reload(toolkit_ui)
+    importlib.reload(interchange)
+    importlib.reload(static_mesh_toolkit)
+else:
+    from . import interchange, prefs, static_mesh_toolkit, toolkit_ui
 
 SUBADDONS = (
     ("INTERCHANGE", "enable_interchange", interchange),

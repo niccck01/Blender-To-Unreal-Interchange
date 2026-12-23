@@ -3,7 +3,7 @@ schema_version = "1.0.0"
 id = "tame_toolkit"
 version = "1.0.0"
 name = "Tame Toolkit"
-tagline = "Modular Unreal Engine static mesh tools and one-click Interchange export"
+tagline = "Unreal static mesh tools and one-click Interchange export"
 maintainer = "Tame Toolkit contributors"
 type = "add-on"
 

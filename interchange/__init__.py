@@ -37,7 +37,26 @@ def get_prefs(context=None):
         )
 
 
-from . import operators, properties, ui  # noqa: E402
+if "operators" in locals():
+    import importlib
+
+    importlib.reload(utils)
+    importlib.reload(bridge_source)
+    importlib.reload(remote)
+    importlib.reload(exporter)
+    importlib.reload(properties)
+    importlib.reload(operators)
+    importlib.reload(ui)
+else:
+    from . import (  # noqa: E402
+        bridge_source,
+        exporter,
+        operators,
+        properties,
+        remote,
+        ui,
+        utils,
+    )
 
 _modules = (properties, operators, ui)
 

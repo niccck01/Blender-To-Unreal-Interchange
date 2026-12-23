@@ -43,6 +43,28 @@ Workflows:
 - Leaves loose meshes untouched in place.
 - Includes **Socket Size**, **Show / Hide**, and **Delete** controls.
 
+## Local Development (Hot Reload)
+
+Link this repository directly into Blender's `extensions/user_default/tame_toolkit` folder via a Windows directory junction (defaults to Blender `5.3`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/link_dev.ps1
+```
+
+Pass `-BlenderVersion 5.2` (etc.) to target another version. After editing any `.py` file, run **`F3` > `Reload Scripts`** in Blender to reload all submodules without uninstalling or reinstalling.
+
+## Remote Repository (GitHub Pages)
+
+Every push to `main` (or tag `v*`) runs [publish-extension.yml](.github/workflows/publish-extension.yml), which tests, builds `tame_toolkit-<version>.zip`, generates Blender's static `index.json` + `index.html`, and deploys to GitHub Pages.
+
+To subscribe in Blender:
+1. Open **Preferences > Get Extensions > Repositories > + Add Remote Repository**.
+2. Set the URL to:
+   `https://niccck01.github.io/Blender-To-Unreal-Interchange/index.json`
+3. Install **Tame Toolkit** from the catalog and click **Update** whenever a new version is published.
+
+*(Repo setup once: GitHub **Settings > Pages > Source: GitHub Actions**.)*
+
 ## Development & Building
 
 Run unit tests:
@@ -55,6 +77,12 @@ Build the installable Blender extension zip (`dist/tame_toolkit-1.0.0.zip`):
 
 ```powershell
 python build_extension.py
+```
+
+Build the zip and a local static remote repository folder:
+
+```powershell
+python build_extension.py --repo build/repo
 ```
 
 Requires Blender 5.0+ and `io_scene_fbx` enabled. For Unreal Interchange live import, enable the **Python Editor Script Plugin** and **Remote Execution** in your Unreal project settings.
