@@ -193,8 +193,8 @@ def _configure_panel(cls, location, category):
         cls.bl_space_type = 'PROPERTIES'
         cls.bl_region_type = 'WINDOW'
         cls.bl_context = context_name
-        if cls is not TAME_PT_main:
-            cls.bl_parent_id = TAME_PT_main.bl_idname
+    if cls is not TAME_PT_main:
+        cls.bl_parent_id = TAME_PT_main.bl_idname
 
 
 def _saved_location():
