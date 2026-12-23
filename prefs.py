@@ -41,7 +41,9 @@ def _on_subaddons_changed(self, context):
 
 def get_prefs(context=None):
     context = context or bpy.context
-    addon = context.preferences.addons.get(__package__)
+    preferences = getattr(context, "preferences", None)
+    addons = getattr(preferences, "addons", None)
+    addon = addons.get(__package__) if addons is not None else None
     if addon is not None:
         return addon.preferences
     return _default_preferences()

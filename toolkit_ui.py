@@ -93,13 +93,15 @@ def sync_active_toolkit(enabled_ids):
     """Ensure every scene points at an enabled toolkit (or NONE) and redraw panels."""
     fallback = enabled_ids[0] if enabled_ids else "NONE"
     allowed_values = {_TOOLKIT_VALUES[tid] for tid in enabled_ids} if enabled_ids else {0}
-    for scene in bpy.data.scenes:
-        props = getattr(scene, "tame_toolkit", None)
-        if props is None:
-            continue
-        current_value = props.get("active_toolkit")
-        if current_value is None or current_value not in allowed_values:
-            props.active_toolkit = fallback
+    scenes = getattr(bpy.data, "scenes", None)
+    if scenes is not None:
+        for scene in scenes:
+            props = getattr(scene, "tame_toolkit", None)
+            if props is None:
+                continue
+            current_value = props.get("active_toolkit")
+            if current_value is None or current_value not in allowed_values:
+                props.active_toolkit = fallback
     _redraw_ui()
 
 
