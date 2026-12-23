@@ -147,6 +147,39 @@ def _gather_mesh_extras(source, collection=None):
     return colliders, sockets
 
 
+def _gather_empty_extras(empty_obj, child_meshes, collection=None):
+    """Return deduplicated (colliders, sockets) for a selected Empty parent export group."""
+    colliders = []
+    sockets = []
+    seen_col = set()
+    seen_sock = set()
+
+    def _add(obj):
+        if utils.is_collision_object(obj) and obj not in seen_col:
+            seen_col.add(obj)
+            colliders.append(obj)
+        elif utils.is_socket_object(obj) and obj not in seen_sock:
+            seen_sock.add(obj)
+            sockets.append(obj)
+
+    for child in getattr(empty_obj, "children_recursive", ()) or ():
+        _add(child)
+
+    if collection is not None:
+        target_names = [empty_obj.name] + [m.name for m in child_meshes]
+        for obj in collection.all_objects:
+            if (
+                obj.parent is None
+                and utils.is_collision_object(obj)
+                and obj not in seen_col
+                and any(utils.matches_collision_target(obj.name, tname) for tname in target_names)
+            ):
+                seen_col.add(obj)
+                colliders.append(obj)
+
+    return colliders, sockets
+
+
 def _gather_collection_extras(collection, meshes):
     """Return deduplicated (colliders, sockets) for a combined collection export."""
     colliders = []
@@ -355,12 +388,13 @@ class BatchExportSession:
             raise ValueError("No collection selected")
 
         selected_only = bool(options.get("selected_only", False))
-        meshes = utils.collection_meshes(
+        self._collection_mesh_set = set(utils.collection_meshes(collection, selected_only=False))
+        items = utils.collection_batch_items(
             collection,
             selected_only=selected_only,
             selected_objects=options.get("selected_objects"),
         )
-        if not meshes:
+        if not items:
             if selected_only:
                 raise ValueError(
                     "Collection '{}' contains no selected mesh objects".format(
@@ -377,12 +411,12 @@ class BatchExportSession:
         self.collection = collection
         self.options = dict(options)
         names = utils.per_mesh_asset_names(
-            [source.name for source in meshes],
+            [source.name for source in items],
             options["asset_type"],
             options["add_prefix"],
             options.get("custom_name", ""),
         )
-        self.plan = list(zip(meshes, names))
+        self.plan = list(zip(items, names))
 
         self.total = len(self.plan)
         self.index = 0
@@ -404,40 +438,109 @@ class BatchExportSession:
         swapped = []
         try:
             bpy.context.preferences.edit.use_global_undo = False
-            colliders, sockets = _gather_mesh_extras(source, self.collection)
+            if source.type == 'EMPTY':
+                child_meshes = utils.empty_descendant_meshes(
+                    source, allowed=self._collection_mesh_set
+                )
+                if not child_meshes:
+                    raise RuntimeError("Empty '{}' has no visual mesh children".format(source.name))
+                colliders, sockets = _gather_empty_extras(source, child_meshes, self.collection)
+                pivot = (
+                    source.matrix_world.translation.copy()
+                    if self.options.get("zero_location", True)
+                    else Vector((0.0, 0.0, 0.0))
+                )
 
-            duplicate = _duplicate(source, self._temp, self._created)
-            step_dups.append(duplicate)
-            collider_dups = [(_duplicate(src, self._temp, self._created), src) for src in colliders]
-            step_dups.extend(dup for dup, _ in collider_dups)
-            socket_dups = [(_duplicate_empty(src, self._temp, self._created), src) for src in sockets]
-            step_dups.extend(dup for dup, _ in socket_dups)
+                visual_dups = [_duplicate(m, self._temp, self._created) for m in child_meshes]
+                step_dups.extend(visual_dups)
+                collider_dups = [(_duplicate(src, self._temp, self._created), src) for src in colliders]
+                step_dups.extend(dup for dup, _ in collider_dups)
+                socket_dups = [(_duplicate_empty(src, self._temp, self._created), src) for src in sockets]
+                step_dups.extend(dup for dup, _ in socket_dups)
 
-            _apply_modifiers([duplicate])
-            if collider_dups:
-                _apply_modifiers([dup for dup, _ in collider_dups])
+                _apply_modifiers(visual_dups)
+                if collider_dups:
+                    _apply_modifiers([dup for dup, _ in collider_dups])
 
-            world_shift = _apply_transforms(duplicate, self.options)
-            col_options = dict(self.options, zero_location=False)
-            for dup, _src in collider_dups:
-                _apply_transforms(dup, col_options)
-                if world_shift.length > 0.0:
-                    dup.matrix_world.translation = dup.matrix_world.translation + world_shift
-            for dup, _src in socket_dups:
-                if world_shift.length > 0.0:
-                    dup.matrix_world.translation = dup.matrix_world.translation + world_shift
+                for dup in visual_dups:
+                    if pivot.length > 0.0:
+                        dup.matrix_world.translation = dup.matrix_world.translation - pivot
+                    had_negative_scale = dup.matrix_world.determinant() < 0
+                    with bpy.context.temp_override(
+                        active_object=dup,
+                        object=dup,
+                        selected_objects=[dup],
+                        selected_editable_objects=[dup],
+                    ):
+                        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+                    if had_negative_scale and getattr(dup.data, "flip_normals", None):
+                        dup.data.flip_normals()
 
-            if duplicate.data is not None:
-                duplicate.data.name = name
+                for dup, _src in collider_dups:
+                    if pivot.length > 0.0:
+                        dup.matrix_world.translation = dup.matrix_world.translation - pivot
+                    had_negative_scale = dup.matrix_world.determinant() < 0
+                    with bpy.context.temp_override(
+                        active_object=dup,
+                        object=dup,
+                        selected_objects=[dup],
+                        selected_editable_objects=[dup],
+                    ):
+                        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+                    if had_negative_scale and getattr(dup.data, "flip_normals", None):
+                        dup.data.flip_normals()
 
-            name_pairs = [(duplicate, name)]
-            name_pairs.extend(_build_collider_export_pairs(collider_dups, name))
-            name_pairs.extend(_build_socket_export_pairs(socket_dups))
-            swapped = _assign_unique_export_names(name_pairs)
+                for dup, _src in socket_dups:
+                    if pivot.length > 0.0:
+                        dup.matrix_world.translation = dup.matrix_world.translation - pivot
 
-            filepath = os.path.join(self.options["source_dir"], name + ".fbx")
-            _write_fbx(filepath, self._temp, self.options)
-            self.exported.append({"asset_name": name, "filepath": filepath})
+                duplicate = _join(visual_dups)
+                if duplicate.data is not None:
+                    duplicate.data.name = name
+
+                name_pairs = [(duplicate, name)]
+                name_pairs.extend(_build_collider_export_pairs(collider_dups, name))
+                name_pairs.extend(_build_socket_export_pairs(socket_dups))
+                swapped = _assign_unique_export_names(name_pairs)
+
+                filepath = os.path.join(self.options["source_dir"], name + ".fbx")
+                _write_fbx(filepath, self._temp, self.options)
+                self.exported.append({"asset_name": name, "filepath": filepath})
+            else:
+                colliders, sockets = _gather_mesh_extras(source, self.collection)
+
+                duplicate = _duplicate(source, self._temp, self._created)
+                step_dups.append(duplicate)
+                collider_dups = [(_duplicate(src, self._temp, self._created), src) for src in colliders]
+                step_dups.extend(dup for dup, _ in collider_dups)
+                socket_dups = [(_duplicate_empty(src, self._temp, self._created), src) for src in sockets]
+                step_dups.extend(dup for dup, _ in socket_dups)
+
+                _apply_modifiers([duplicate])
+                if collider_dups:
+                    _apply_modifiers([dup for dup, _ in collider_dups])
+
+                world_shift = _apply_transforms(duplicate, self.options)
+                col_options = dict(self.options, zero_location=False)
+                for dup, _src in collider_dups:
+                    _apply_transforms(dup, col_options)
+                    if world_shift.length > 0.0:
+                        dup.matrix_world.translation = dup.matrix_world.translation + world_shift
+                for dup, _src in socket_dups:
+                    if world_shift.length > 0.0:
+                        dup.matrix_world.translation = dup.matrix_world.translation + world_shift
+
+                if duplicate.data is not None:
+                    duplicate.data.name = name
+
+                name_pairs = [(duplicate, name)]
+                name_pairs.extend(_build_collider_export_pairs(collider_dups, name))
+                name_pairs.extend(_build_socket_export_pairs(socket_dups))
+                swapped = _assign_unique_export_names(name_pairs)
+
+                filepath = os.path.join(self.options["source_dir"], name + ".fbx")
+                _write_fbx(filepath, self._temp, self.options)
+                self.exported.append({"asset_name": name, "filepath": filepath})
         except Exception as exc:
             raise RuntimeError("Failed to export '{}': {}".format(source.name, exc))
         finally:

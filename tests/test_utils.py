@@ -398,6 +398,52 @@ class TestUtils(unittest.TestCase):
             [mesh_a],
         )
 
+    def test_selected_empty_parent_export(self):
+        class _FakeObj:
+            def __init__(self, name, obj_type, parent=None):
+                self.name = name
+                self.type = obj_type
+                self.parent = parent
+                self.children_recursive = []
+                if parent is not None:
+                    p = parent
+                    while p is not None:
+                        p.children_recursive.append(self)
+                        p = p.parent
+
+        root_empty = _FakeObj("CrateGroup", "EMPTY")
+        child_a = _FakeObj("Lid", "MESH", parent=root_empty)
+        child_b = _FakeObj("Body", "MESH", parent=root_empty)
+        col_box = _FakeObj("UBX_CrateGroup_01", "MESH", parent=root_empty)
+        sock_empty = _FakeObj("SOCKET_Handle", "EMPTY", parent=child_a)
+        standalone = _FakeObj("Barrel", "MESH")
+        col = types.SimpleNamespace(
+            all_objects=[root_empty, child_a, child_b, col_box, sock_empty, standalone]
+        )
+
+        # Selecting only the Empty expands to its child visual meshes (ignoring collider & socket)
+        self.assertEqual(
+            utils.collection_meshes(col, selected_only=True, selected_objects=[root_empty]),
+            [child_a, child_b],
+        )
+        # Selecting a SOCKET_ empty does NOT pull in visual meshes
+        self.assertEqual(
+            utils.collection_meshes(col, selected_only=True, selected_objects=[sock_empty]),
+            [],
+        )
+        # Batch items treat the selected Empty as a single export item even if child is also selected
+        self.assertEqual(
+            utils.collection_batch_items(
+                col, selected_only=True, selected_objects=[root_empty, child_a, standalone]
+            ),
+            [root_empty, standalone],
+        )
+        # With selected_only=False, returns visual meshes normally
+        self.assertEqual(
+            utils.collection_batch_items(col, selected_only=False),
+            [child_a, child_b, standalone],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

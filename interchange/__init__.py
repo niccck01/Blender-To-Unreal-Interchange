@@ -19,9 +19,9 @@ def get_prefs(context=None):
     except Exception:
         return types.SimpleNamespace(
             export_scale=1.0,
-            axis_forward="-Z",
-            axis_up="Y",
-            smoothing="OFF",
+            axis_forward="X",
+            axis_up="Z",
+            smoothing="FACE",
             triangulate=False,
             generate_tangents=False,
             save_asset=True,

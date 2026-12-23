@@ -97,9 +97,9 @@ class TameToolkitPreferences(bpy.types.AddonPreferences):
         soft_max=100.0,
         description="Scale applied by the FBX exporter (1.0 matches Unreal's centimetre units)",
     )
-    axis_forward: EnumProperty(name="Forward Axis", items=_AXIS_ITEMS, default="-Z")
-    axis_up: EnumProperty(name="Up Axis", items=_AXIS_ITEMS, default="Y")
-    smoothing: EnumProperty(name="Smoothing", items=_SMOOTH_ITEMS, default="OFF")
+    axis_forward: EnumProperty(name="Forward Axis", items=_AXIS_ITEMS, default="X")
+    axis_up: EnumProperty(name="Up Axis", items=_AXIS_ITEMS, default="Z")
+    smoothing: EnumProperty(name="Smoothing", items=_SMOOTH_ITEMS, default="FACE")
     triangulate: BoolProperty(name="Triangulate Faces", default=False)
     generate_tangents: BoolProperty(name="Generate Tangents", default=False)
 

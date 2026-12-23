@@ -217,6 +217,40 @@ def per_mesh_asset_names(object_names, asset_type, add_prefix, custom=""):
     return result
 
 
+def _selected_object_set(selected_objects):
+    if selected_objects is None:
+        if bpy is not None and getattr(bpy, "context", None) is not None:
+            selected_objects = getattr(bpy.context, "selected_objects", ()) or ()
+        else:
+            selected_objects = ()
+    return set(selected_objects)
+
+
+def empty_descendant_meshes(empty_obj, allowed=None):
+    """Return non-collision mesh descendants of an Empty object (optionally filtered to allowed)."""
+    if empty_obj is None:
+        return []
+    result = []
+    for child in getattr(empty_obj, "children_recursive", ()) or ():
+        if getattr(child, "type", None) == 'MESH' and not is_collision_object(child):
+            if allowed is None or child in allowed:
+                result.append(child)
+    return result
+
+
+def _has_selected_empty_ancestor(obj, selected_empties):
+    if not selected_empties:
+        return False
+    parent = getattr(obj, "parent", None)
+    visited = set()
+    while parent is not None and parent not in visited:
+        visited.add(parent)
+        if parent in selected_empties:
+            return True
+        parent = getattr(parent, "parent", None)
+    return False
+
+
 def collection_meshes(collection, selected_only=False, selected_objects=None):
     if collection is None:
         return []
@@ -227,13 +261,60 @@ def collection_meshes(collection, selected_only=False, selected_objects=None):
     ]
     if not selected_only:
         return meshes
-    if selected_objects is None:
-        if bpy is not None and getattr(bpy, "context", None) is not None:
-            selected_objects = getattr(bpy.context, "selected_objects", ()) or ()
-        else:
-            selected_objects = ()
-    selected_set = set(selected_objects)
-    return [obj for obj in meshes if obj in selected_set]
+    selected_set = _selected_object_set(selected_objects)
+    selected_empties = {
+        obj
+        for obj in selected_set
+        if getattr(obj, "type", None) == 'EMPTY' and not is_socket_object(obj)
+    }
+    return [
+        obj
+        for obj in meshes
+        if obj in selected_set or _has_selected_empty_ancestor(obj, selected_empties)
+    ]
+
+
+def collection_batch_items(collection, selected_only=False, selected_objects=None):
+    """Return export items for batch (per-asset) mode.
+
+    When selected_only is enabled, a selected non-socket Empty parent with visual mesh
+    descendants counts as a single export item covering all of its child meshes.
+    """
+    if collection is None:
+        return []
+    if not selected_only:
+        return collection_meshes(collection, selected_only=False)
+
+    all_objects = list(collection.all_objects)
+    all_meshes_set = {
+        obj
+        for obj in all_objects
+        if obj.type == 'MESH' and not is_collision_object(obj)
+    }
+    selected_set = _selected_object_set(selected_objects)
+    selected_empties = {
+        obj
+        for obj in selected_set
+        if getattr(obj, "type", None) == 'EMPTY' and not is_socket_object(obj)
+    }
+
+    top_empties = []
+    covered_meshes = set()
+    for obj in all_objects:
+        if obj in selected_empties and not _has_selected_empty_ancestor(obj, selected_empties):
+            descendants = empty_descendant_meshes(obj, allowed=all_meshes_set)
+            if descendants:
+                top_empties.append(obj)
+                covered_meshes.update(descendants)
+
+    top_empty_set = set(top_empties)
+    items = []
+    for obj in all_objects:
+        if obj in top_empty_set:
+            items.append(obj)
+        elif obj in all_meshes_set and obj in selected_set and obj not in covered_meshes:
+            items.append(obj)
+    return items
 
 
 def is_within(path, parent):

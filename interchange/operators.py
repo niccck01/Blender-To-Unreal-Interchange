@@ -8,6 +8,7 @@ from . import exporter, get_prefs, properties, remote, utils
 
 _TIMER_ACTIVE = False
 _ACTIVE_RUN = None
+_AUTO_DISCOVER_DONE = False
 
 
 class _ActiveRun:
@@ -196,33 +197,72 @@ def _export_worker(job, out_queue, cancel):
         out_queue.put(("error", str(exc)))
 
 
+def start_find_engines(context=None):
+    """Kick off background Unreal editor discovery. Returns True if started."""
+    global _ACTIVE_RUN
+    if not getattr(bpy.app, "online_access", True):
+        return False
+    ctx = context or bpy.context
+    try:
+        props = ctx.scene.ue_interchange
+    except Exception:
+        return False
+    if props.running or _ACTIVE_RUN is not None:
+        return False
+
+    prefs = get_prefs(ctx)
+    discover_options = {
+        "group": prefs.multicast_group,
+        "port": prefs.multicast_port,
+        "bind_ip": prefs.multicast_bind_ip,
+        "discover_timeout": prefs.discover_timeout,
+    }
+    run = _ActiveRun()
+    _ACTIVE_RUN = run
+    props.running = True
+    props.status = "Searching for Unreal editors..."
+    _start_timer()
+    threading.Thread(
+        target=_discover_worker, args=(discover_options, run.queue), daemon=True
+    ).start()
+    return True
+
+
+def _auto_discover_once():
+    if not properties.NODES:
+        start_find_engines()
+    return None
+
+
+def schedule_auto_discover():
+    """Schedule a one-shot background engine search if none has run yet this session."""
+    global _AUTO_DISCOVER_DONE
+    if (
+        _AUTO_DISCOVER_DONE
+        or properties.NODES
+        or _ACTIVE_RUN is not None
+        or not getattr(bpy.app, "online_access", True)
+    ):
+        return
+    _AUTO_DISCOVER_DONE = True
+    if not bpy.app.timers.is_registered(_auto_discover_once):
+        bpy.app.timers.register(_auto_discover_once, first_interval=0.05)
+
+
 class UE_OT_find_engines(bpy.types.Operator):
     bl_idname = "ue_interchange.find_engines"
     bl_label = "Find Engines"
     bl_description = "Search this PC for running Unreal editors with Remote Execution enabled"
 
     def execute(self, context):
-        global _ACTIVE_RUN
-        props = context.scene.ue_interchange
-        prefs = get_prefs(context)
-        if props.running or _ACTIVE_RUN is not None:
-            self.report({'WARNING'}, "Another operation is already running")
+        global _AUTO_DISCOVER_DONE
+        _AUTO_DISCOVER_DONE = True
+        if not start_find_engines(context):
+            if not getattr(bpy.app, "online_access", True):
+                self.report({'ERROR'}, "Online access is disabled in Blender's preferences")
+            else:
+                self.report({'WARNING'}, "Another operation is already running")
             return {'CANCELLED'}
-
-        discover_options = {
-            "group": prefs.multicast_group,
-            "port": prefs.multicast_port,
-            "bind_ip": prefs.multicast_bind_ip,
-            "discover_timeout": prefs.discover_timeout,
-        }
-        run = _ActiveRun()
-        _ACTIVE_RUN = run
-        props.running = True
-        props.status = "Searching for Unreal editors..."
-        _start_timer()
-        threading.Thread(
-            target=_discover_worker, args=(discover_options, run.queue), daemon=True
-        ).start()
         return {'FINISHED'}
 
 
@@ -408,14 +448,16 @@ def register():
 
 
 def unregister():
-    global _TIMER_ACTIVE, _ACTIVE_RUN
+    global _TIMER_ACTIVE, _ACTIVE_RUN, _AUTO_DISCOVER_DONE
 
-    try:
-        if bpy.app.timers.is_registered(_drain):
-            bpy.app.timers.unregister(_drain)
-    except Exception:
-        pass
+    for timer_fn in (_drain, _auto_discover_once):
+        try:
+            if bpy.app.timers.is_registered(timer_fn):
+                bpy.app.timers.unregister(timer_fn)
+        except Exception:
+            pass
     _TIMER_ACTIVE = False
+    _AUTO_DISCOVER_DONE = False
     if _ACTIVE_RUN is not None:
         _ACTIVE_RUN.cancel.set()
         if _ACTIVE_RUN.batch is not None:

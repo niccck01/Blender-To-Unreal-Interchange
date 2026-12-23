@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Tame Toolkit",
     "author": "Tame Toolkit contributors",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar > Tame Toolkit",
     "description": "Modular Unreal Engine static mesh tools and one-click Interchange export",

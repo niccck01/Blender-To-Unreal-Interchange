@@ -3,7 +3,7 @@ import textwrap
 
 import bpy
 
-from . import properties, root_package, utils
+from . import operators, properties, root_package, utils
 
 
 def _collapsible_box(layout, props, prop_name, title, icon='NONE', summary="", summary_alert=False):
@@ -45,6 +45,16 @@ def _plural(count, word):
 
 def _meshes(props, context):
     return utils.collection_meshes(
+        props.collection, props.selected_only, context.selected_objects
+    )
+
+
+def _export_items(props, context):
+    if props.combine:
+        return utils.collection_meshes(
+            props.collection, props.selected_only, context.selected_objects
+        )
+    return utils.collection_batch_items(
         props.collection, props.selected_only, context.selected_objects
     )
 
@@ -154,7 +164,8 @@ class UE_UL_export_items(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         props = context.scene.ue_interchange
         row = layout.row(align=True)
-        row.prop(item, "name", text="", emboss=False, icon='MESH_DATA')
+        row_icon = 'EMPTY_AXIS' if item.type == 'EMPTY' else 'MESH_DATA'
+        row.prop(item, "name", text="", emboss=False, icon=row_icon)
         if not props.combine:
             asset = _LIST_NAMES.get(item.name, "")
             if asset:
@@ -165,18 +176,9 @@ class UE_UL_export_items(bpy.types.UIList):
     def filter_items(self, context, data, propname):
         objects = getattr(data, propname)
         props = context.scene.ue_interchange
-        selected = (
-            {obj.name for obj in context.selected_objects} if props.selected_only else None
-        )
+        allowed = set(_export_items(props, context))
         visible = self.bitflag_filter_item
-        flags = [
-            visible
-            if obj.type == 'MESH'
-            and not utils.is_collision_object(obj)
-            and (selected is None or obj.name in selected)
-            else 0
-            for obj in objects
-        ]
+        flags = [visible if obj in allowed else 0 for obj in objects]
         if self.filter_name:
             by_name = bpy.types.UI_UL_list.filter_items_by_name(
                 self.filter_name, visible, objects, "name", reverse=False
@@ -205,29 +207,47 @@ class UE_MT_panel_menu(bpy.types.Menu):
         ).module = root_package()
 
 
+def draw_header_extra(nav_box, context):
+    props = context.scene.ue_interchange
+    row = nav_box.row(align=True)
+    if properties.NODES:
+        row.label(text="", icon='LINKED')
+        row.prop(props, "target_node", text="")
+        row.operator("ue_interchange.find_engines", text="", icon='FILE_REFRESH')
+        row.menu(UE_MT_panel_menu.bl_idname, text="", icon='THREE_DOTS')
+        return
+
+    operators.schedule_auto_discover()
+    sub = row.row(align=True)
+    sub.alert = not props.running
+    sub.label(text="", icon='UNLINKED')
+    if props.running:
+        row.label(text=props.status or "Searching for Unreal editors...")
+    else:
+        row.label(text="No Unreal editor found")
+    row.operator("ue_interchange.find_engines", text="", icon='FILE_REFRESH')
+    row.menu(UE_MT_panel_menu.bl_idname, text="", icon='THREE_DOTS')
+
+    if props.status == "Error" and props.last_result:
+        _draw_status(nav_box, props.last_result, 'ERROR', True)
+
+
 def draw_panel(layout, context):
+    if not properties.NODES:
+        return
+
     layout.use_property_split = False
     layout.use_property_decorate = False
     props = context.scene.ue_interchange
     meshes = _meshes(props, context)
-    count = _asset_count(props, meshes)
+    items = _export_items(props, context)
+    count = 1 if (props.combine and meshes) else (len(items) if not props.combine else 0)
 
     # Export card
     box, is_open = _collapsible_box(
         layout, props, "show_export", "Export", icon='EXPORT'
     )
     if is_open:
-        row = box.row(align=True)
-        if properties.NODES:
-            row.label(text="", icon='LINKED')
-        else:
-            sub = row.row(align=True)
-            sub.alert = True
-            sub.label(text="", icon='UNLINKED')
-        row.prop(props, "target_node", text="")
-        row.operator("ue_interchange.find_engines", text="", icon='FILE_REFRESH')
-        row.menu(UE_MT_panel_menu.bl_idname, text="", icon='THREE_DOTS')
-
         text, icon, alert = _status(props, context, meshes)
         if props.running:
             box.progress(factor=props.progress, type='BAR', text=text)
@@ -279,7 +299,7 @@ def draw_panel(layout, context):
 
     # Naming card
     naming_summary = (
-        _combined_name(props) if props.combine else _plural(len(meshes), "asset")
+        _combined_name(props) if props.combine else _plural(len(items), "asset")
     )
     box, is_open = _collapsible_box(
         layout,
@@ -305,15 +325,15 @@ def draw_panel(layout, context):
                 name_box.label(text=_combined_name(props), icon='MESH_DATA')
                 caption = "{} joined into this asset".format(_plural(len(meshes), "mesh"))
             else:
-                _LIST_NAMES.update(_per_mesh_name_map(props, meshes))
-                caption = "{} to export".format(_plural(len(meshes), "asset"))
+                _LIST_NAMES.update(_per_mesh_name_map(props, items))
+                caption = "{} to export".format(_plural(len(items), "asset"))
             caption = caption.replace("meshs", "meshes")
             if props.selected_only:
                 caption += " (selected only)"
 
             row = box.row()
             row.scale_y = 0.85
-            row.alert = not meshes
+            row.alert = not items
             row.label(text=caption, icon='INFO')
             box.template_list(
                 "UE_UL_export_items",
@@ -385,6 +405,7 @@ class UE_PT_interchange_standalone(bpy.types.Panel):
     bl_category = "Unreal Interchange"
 
     def draw(self, context):
+        draw_header_extra(self.layout.box(), context)
         draw_panel(self.layout, context)
 
 
@@ -399,6 +420,7 @@ def register():
     try:
         from .. import toolkit_ui
 
+        toolkit_ui.register_toolkit_header("INTERCHANGE", draw_header_extra)
         toolkit_ui.register_toolkit_drawer("INTERCHANGE", draw_panel)
         _using_host = True
     except Exception:
@@ -412,6 +434,7 @@ def unregister():
         try:
             from .. import toolkit_ui
 
+            toolkit_ui.unregister_toolkit_header("INTERCHANGE")
             toolkit_ui.unregister_toolkit_drawer("INTERCHANGE")
         except Exception:
             pass

@@ -44,19 +44,73 @@ def setup_collision_object(obj, target):
 
 
 def extract_world_vertices(obj, depsgraph):
+    world_points, _normals = extract_world_geometry(obj, depsgraph)
+    return world_points
+
+
+def extract_world_geometry(obj, depsgraph):
+    """Return (world_points, world_face_normals) from the evaluated mesh."""
     eval_obj = obj.evaluated_get(depsgraph)
     mesh = eval_obj.to_mesh()
     try:
         mat = eval_obj.matrix_world
-        return [mat @ v.co for v in mesh.vertices]
+        m3 = mat.to_3x3()
+        try:
+            normal_mat = m3.inverted().transposed()
+        except ValueError:
+            normal_mat = m3
+        verts = mesh.vertices
+        world_points = [mat @ v.co for v in verts]
+        world_normals = []
+        for poly in mesh.polygons:
+            n = normal_mat @ poly.normal
+            if n.length > 1e-9:
+                v_idx = poly.vertices
+                area = poly.area
+                if len(v_idx) >= 3:
+                    p0 = world_points[v_idx[0]]
+                    p1 = world_points[v_idx[1]]
+                    p2 = world_points[v_idx[2]]
+                    edge_area = (p1 - p0).cross(p2 - p0).length * 0.5
+                    if edge_area > 0.0:
+                        area = edge_area
+                world_normals.append((n.normalized(), area))
+        return world_points, world_normals
     finally:
         eval_obj.to_mesh_clear()
 
 
 def extract_edit_selected_local_vertices(obj):
     bm = bmesh.from_edit_mesh(obj.data)
-    verts = [v.co.copy() for v in bm.verts if v.select]
-    return verts
+    return [v.co.copy() for v in bm.verts if v.select]
+
+
+def extract_edit_selected_world_geometry(obj):
+    """Return (world_points, world_face_normals) for selected vertices/faces in Edit Mode."""
+    bm = bmesh.from_edit_mesh(obj.data)
+    mat = obj.matrix_world
+    m3 = mat.to_3x3()
+    try:
+        normal_mat = m3.inverted().transposed()
+    except ValueError:
+        normal_mat = m3
+    world_points = [mat @ v.co for v in bm.verts if v.select]
+    world_normals = []
+    for f in bm.faces:
+        if f.select:
+            n = normal_mat @ f.normal
+            if n.length > 1e-9:
+                f_verts = f.verts
+                area = f.calc_area()
+                if len(f_verts) >= 3:
+                    p0 = mat @ f_verts[0].co
+                    p1 = mat @ f_verts[1].co
+                    p2 = mat @ f_verts[2].co
+                    edge_area = (p1 - p0).cross(p2 - p0).length * 0.5
+                    if edge_area > 0.0:
+                        area = edge_area
+                world_normals.append((n.normalized(), area))
+    return world_points, world_normals
 
 
 def _to_target_local(world_points, target):
@@ -240,40 +294,119 @@ def _create_collision_from_local_points(target, local_points, prefix, margin=0.0
     return col_obj
 
 
-def generate_collision_for_object(context, target, prefix, margin=0.0, world_align=False):
+def _basis_to_matrix4(basis):
+    if basis is None:
+        return Matrix.Identity(4)
+    ax, ay, az = basis
+    return Matrix(
+        (
+            (ax[0], ay[0], az[0], 0.0),
+            (ax[1], ay[1], az[1], 0.0),
+            (ax[2], ay[2], az[2], 0.0),
+            (0.0, 0.0, 0.0, 1.0),
+        )
+    )
+
+
+def _create_oriented_collision(active_target, world_points, prefix, margin=0.0, basis=None):
+    builder = _BUILDERS.get(prefix)
+    if builder is None:
+        raise ValueError("Unsupported collision prefix: {!r}".format(prefix))
+
+    rot_mat = _basis_to_matrix4(basis)
+    rot_inv = rot_mat.transposed()
+    frame_pts = [rot_inv @ Vector(pt) for pt in world_points]
+    _min_v, _max_v, local_center, _extents = utils.compute_bounds(frame_pts)
+    center_vec = Vector(local_center)
+    centered_pts = [pt - center_vec for pt in frame_pts]
+
+    col_name = utils.next_collision_name(prefix, active_target.name, bpy.data.objects.keys())
+    mesh = builder(col_name, centered_pts, margin=margin)
+    col_obj = bpy.data.objects.new(col_name, mesh)
+    world_center = rot_mat @ center_vec
+    col_obj.matrix_world = Matrix.Translation(world_center) @ rot_mat
+    setup_collision_object(col_obj, active_target)
+    return col_obj
+
+
+def generate_collision_for_object(
+    context, target, prefix, margin=0.0, world_align=False, align_axes=(True, True, True)
+):
     depsgraph = context.evaluated_depsgraph_get()
-    world_points = extract_world_vertices(target, depsgraph)
+    world_points, world_normals = extract_world_geometry(target, depsgraph)
     if not world_points:
         raise ValueError("Mesh '{}' has no vertices".format(target.name))
-    if world_align:
-        # Compute bounds in world space then create object with identity rotation relative to world.
-        col_name = utils.next_collision_name(prefix, target.name, bpy.data.objects.keys())
-        builder = _BUILDERS[prefix]
-        mesh = builder(col_name, world_points, margin=margin)
-        col_obj = bpy.data.objects.new(col_name, mesh)
-        col_obj.matrix_world = Matrix.Identity(4)
-        setup_collision_object(col_obj, target)
-        return col_obj
-    local_points = _to_target_local(world_points, target)
-    return _create_collision_from_local_points(target, local_points, prefix, margin=margin)
+    basis = (
+        None
+        if world_align
+        else utils.compute_mesh_aligned_basis(world_points, world_normals, align_axes=align_axes)
+    )
+    return _create_oriented_collision(target, world_points, prefix, margin=margin, basis=basis)
 
 
-def generate_combined_collision(context, targets, active_target, prefix, margin=0.0):
+def generate_combined_collision(
+    context,
+    targets,
+    active_target,
+    prefix,
+    margin=0.0,
+    world_align=False,
+    align_axes=(True, True, True),
+):
     depsgraph = context.evaluated_depsgraph_get()
     all_world = []
+    all_normals = []
     for obj in targets:
-        all_world.extend(extract_world_vertices(obj, depsgraph))
+        pts, norms = extract_world_geometry(obj, depsgraph)
+        all_world.extend(pts)
+        all_normals.extend(norms)
     if not all_world:
         raise ValueError("Selected meshes have no vertices")
-    local_points = _to_target_local(all_world, active_target)
-    return _create_collision_from_local_points(active_target, local_points, prefix, margin=margin)
+    basis = (
+        None
+        if world_align
+        else utils.compute_mesh_aligned_basis(all_world, all_normals, align_axes=align_axes)
+    )
+    return _create_oriented_collision(active_target, all_world, prefix, margin=margin, basis=basis)
 
 
-def generate_collision_from_edit_selection(context, target, prefix, margin=0.0):
-    local_points = extract_edit_selected_local_vertices(target)
-    if not local_points:
+def generate_combined_collision_from_edit_selection(
+    context,
+    edit_objects,
+    active_target,
+    prefix,
+    margin=0.0,
+    world_align=False,
+    align_axes=(True, True, True),
+):
+    all_world = []
+    all_normals = []
+    for obj in edit_objects:
+        pts, norms = extract_edit_selected_world_geometry(obj)
+        all_world.extend(pts)
+        all_normals.extend(norms)
+    if not all_world:
         raise ValueError("Select at least one vertex, edge, or face in Edit Mode")
-    return _create_collision_from_local_points(target, local_points, prefix, margin=margin)
+    basis = (
+        None
+        if world_align
+        else utils.compute_mesh_aligned_basis(all_world, all_normals, align_axes=align_axes)
+    )
+    return _create_oriented_collision(active_target, all_world, prefix, margin=margin, basis=basis)
+
+
+def generate_collision_from_edit_selection(
+    context, target, prefix, margin=0.0, world_align=False, align_axes=(True, True, True)
+):
+    world_points, world_normals = extract_edit_selected_world_geometry(target)
+    if not world_points:
+        raise ValueError("Select at least one vertex, edge, or face in Edit Mode")
+    basis = (
+        None
+        if world_align
+        else utils.compute_mesh_aligned_basis(world_points, world_normals, align_axes=align_axes)
+    )
+    return _create_oriented_collision(target, world_points, prefix, margin=margin, basis=basis)
 
 
 def convert_meshes_to_collision(context, target, meshes_to_convert, prefix):

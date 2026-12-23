@@ -27,17 +27,20 @@ def _node_label(node, include_host=False):
     return label
 
 
+_NODE_ENUM_CACHE = []
+
+
 def node_enum_items(self, context):
     include_host = len(NODES) > 1
-    auto_label = _node_label(NODES[0], include_host) if len(NODES) == 1 else "Auto (first found)"
     items = [
-        ("__auto__", auto_label, "Use the first Unreal editor found on this PC", 0)
+        ("__auto__", "Auto (first found)", "Use the first Unreal editor found on this PC", 0)
     ]
-    for node in NODES:
+    for index, node in enumerate(NODES, start=1):
         items.append(
-            (node["id"], _node_label(node, include_host), node.get("engine_version") or "", 1)
+            (node["id"], _node_label(node, include_host), node.get("engine_version") or "", index)
         )
-    return items
+    _NODE_ENUM_CACHE[:] = items
+    return _NODE_ENUM_CACHE
 
 
 def set_nodes(nodes):

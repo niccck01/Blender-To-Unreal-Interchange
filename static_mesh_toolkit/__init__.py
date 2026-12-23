@@ -6,11 +6,12 @@ if "operators" in locals():
     importlib.reload(utils)
     importlib.reload(collision)
     importlib.reload(socket)
+    importlib.reload(materials)
     importlib.reload(properties)
     importlib.reload(operators)
     importlib.reload(ui)
 else:
-    from . import collision, operators, properties, socket, ui, utils
+    from . import collision, materials, operators, properties, socket, ui, utils
 
 _modules = (properties, operators, ui)
 
@@ -21,5 +22,9 @@ def register():
 
 
 def unregister():
+    try:
+        materials.disable_debug_view()
+    except Exception:
+        pass
     for module in reversed(_modules):
         module.unregister()
