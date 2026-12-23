@@ -10,6 +10,16 @@ COLLISION_PREFIX_ITEMS = [
 
 
 class TameStaticMeshProperties(bpy.types.PropertyGroup):
+    show_collision: BoolProperty(
+        name="Collision Generator",
+        default=True,
+        description="Expand or collapse the Collision Generator section",
+    )
+    show_socket: BoolProperty(
+        name="Socket Generator",
+        default=True,
+        description="Expand or collapse the Socket Generator section",
+    )
     collision_margin: FloatProperty(
         name="Padding",
         default=0.0,

@@ -1,4 +1,4 @@
-"""Shared root panel, Hard Ops-style top navigation bar, and panel registry for Tame Toolkit."""
+"""Shared root panel, Hard Ops-style top navigation bar, and collapsible card registry for Tame Toolkit."""
 
 import sys
 
@@ -42,7 +42,7 @@ _EMPTY_ENUM_ITEM = (
 )
 _ENUM_CACHE = []
 
-_TOOLKIT_PANELS = []
+_TOOLKIT_DRAWERS = {}
 _CURRENT_LOCATION = "SIDEBAR"
 _CURRENT_CATEGORY = DEFAULT_CATEGORY
 
@@ -119,6 +119,47 @@ def is_toolkit_active(context, toolkit_id):
     return active == toolkit_id
 
 
+def collapsible_box(
+    layout,
+    props,
+    prop_name,
+    title,
+    icon='NONE',
+    summary="",
+    summary_alert=False,
+):
+    """Draw a rounded card box with a clickable collapsible header and optional summary."""
+    box = layout.box()
+    is_open = bool(getattr(props, prop_name))
+    header = box.row(align=True)
+    header.prop(
+        props,
+        prop_name,
+        text="",
+        icon='TRIA_DOWN' if is_open else 'TRIA_RIGHT',
+        emboss=False,
+    )
+    header.prop(props, prop_name, text=title, icon=icon, emboss=False)
+    if summary:
+        sub = header.row(align=True)
+        sub.alignment = 'RIGHT'
+        sub.alert = summary_alert
+        sub.label(text=summary)
+    return box, is_open
+
+
+def register_toolkit_drawer(toolkit_id, draw_fn):
+    """Register a draw(layout, context) callback for a toolkit inside TAME_PT_main."""
+    _TOOLKIT_DRAWERS[toolkit_id] = draw_fn
+    _redraw_ui()
+
+
+def unregister_toolkit_drawer(toolkit_id):
+    """Remove a previously registered toolkit drawer callback."""
+    _TOOLKIT_DRAWERS.pop(toolkit_id, None)
+    _redraw_ui()
+
+
 class TameToolkitSceneProperties(bpy.types.PropertyGroup):
     active_toolkit: EnumProperty(
         name="Active Toolkit",
@@ -159,25 +200,32 @@ class TAME_PT_main(bpy.types.Panel):
         layout.use_property_decorate = False
         props = context.scene.tame_toolkit
         enabled = _enabled_ids(context)
+
         if not enabled:
-            layout.label(text="No sub-addons enabled", icon='INFO')
-            layout.operator(
+            box = layout.box()
+            box.label(text="No sub-addons enabled", icon='INFO')
+            box.operator(
                 "preferences.addon_show",
                 text="Open Preferences",
                 icon='PREFERENCES',
             ).module = __package__
             return
 
-        row = layout.row(align=True)
-        row.scale_y = 1.35
+        nav_box = layout.box()
+        row = nav_box.row(align=True)
+        row.scale_y = 1.3
         row.prop(props, "active_toolkit", expand=True, icon_only=True)
 
         active = props.active_toolkit if props.active_toolkit in enabled else enabled[0]
-        title_row = layout.row(align=True)
+        title_row = nav_box.row(align=True)
         title_row.label(
             text=_TOOLKIT_LABELS.get(active, active),
             icon=_TOOLKIT_ICONS.get(active, 'DOT'),
         )
+
+        drawer = _TOOLKIT_DRAWERS.get(active)
+        if drawer is not None:
+            drawer(layout, context)
 
 
 def _configure_panel(cls, location, category):
@@ -193,8 +241,6 @@ def _configure_panel(cls, location, category):
         cls.bl_space_type = 'PROPERTIES'
         cls.bl_region_type = 'WINDOW'
         cls.bl_context = context_name
-    if cls is not TAME_PT_main:
-        cls.bl_parent_id = TAME_PT_main.bl_idname
 
 
 def _saved_location():
@@ -207,38 +253,17 @@ def _saved_location():
         return "SIDEBAR", DEFAULT_CATEGORY
 
 
-def register_toolkit_panels(panels):
-    """Register sub-panels belonging to a toolkit module so they follow the root panel."""
-    for cls in panels:
-        if cls not in _TOOLKIT_PANELS:
-            _TOOLKIT_PANELS.append(cls)
-        _configure_panel(cls, _CURRENT_LOCATION, _CURRENT_CATEGORY)
-        if not cls.is_registered:
-            bpy.utils.register_class(cls)
-
-
-def unregister_toolkit_panels(panels):
-    """Unregister sub-panels previously registered via register_toolkit_panels."""
-    for cls in reversed(list(panels)):
-        if cls.is_registered:
-            bpy.utils.unregister_class(cls)
-        if cls in _TOOLKIT_PANELS:
-            _TOOLKIT_PANELS.remove(cls)
-
-
 def relocate_panels(location, category=DEFAULT_CATEGORY):
     global _CURRENT_LOCATION, _CURRENT_CATEGORY
     _CURRENT_LOCATION = location
     _CURRENT_CATEGORY = (category or "").strip() or DEFAULT_CATEGORY
 
-    all_panels = [TAME_PT_main] + list(_TOOLKIT_PANELS)
-    were_registered = [cls for cls in all_panels if cls.is_registered]
-    for cls in reversed(were_registered):
-        bpy.utils.unregister_class(cls)
-    for cls in all_panels:
-        _configure_panel(cls, _CURRENT_LOCATION, _CURRENT_CATEGORY)
-    for cls in were_registered:
-        bpy.utils.register_class(cls)
+    was_registered = TAME_PT_main.is_registered
+    if was_registered:
+        bpy.utils.unregister_class(TAME_PT_main)
+    _configure_panel(TAME_PT_main, _CURRENT_LOCATION, _CURRENT_CATEGORY)
+    if was_registered:
+        bpy.utils.register_class(TAME_PT_main)
 
 
 _base_classes = (
@@ -258,10 +283,7 @@ def register():
 
 
 def unregister():
-    for cls in reversed(list(_TOOLKIT_PANELS)):
-        if cls.is_registered:
-            bpy.utils.unregister_class(cls)
-    _TOOLKIT_PANELS.clear()
+    _TOOLKIT_DRAWERS.clear()
     if TAME_PT_main.is_registered:
         bpy.utils.unregister_class(TAME_PT_main)
     if hasattr(bpy.types.Scene, "tame_toolkit"):

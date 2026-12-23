@@ -1,5 +1,4 @@
 import os
-import sys
 import textwrap
 
 import bpy
@@ -7,54 +6,37 @@ import bpy
 from . import properties, root_package, utils
 
 
-def _is_toolkit_active(context):
+def _collapsible_box(layout, props, prop_name, title, icon='NONE', summary="", summary_alert=False):
     try:
         from .. import toolkit_ui
 
-        return toolkit_ui.is_toolkit_active(context, "INTERCHANGE")
+        return toolkit_ui.collapsible_box(
+            layout,
+            props,
+            prop_name,
+            title,
+            icon=icon,
+            summary=summary,
+            summary_alert=summary_alert,
+        )
     except Exception:
-        return True
-
-
-def _register_panels(panels):
-    try:
-        from .. import toolkit_ui
-
-        toolkit_ui.register_toolkit_panels(panels)
-    except Exception:
-        for cls in panels:
-            bpy.utils.register_class(cls)
-
-
-def _unregister_panels(panels):
-    try:
-        from .. import toolkit_ui
-
-        toolkit_ui.unregister_toolkit_panels(panels)
-    except Exception:
-        for cls in reversed(panels):
-            if cls.is_registered:
-                bpy.utils.unregister_class(cls)
-
-
-def _addon_version():
-    module = sys.modules.get(root_package())
-    info = getattr(module, "bl_info", None) or {}
-    version = info.get("version") or ()
-    if isinstance(version, (tuple, list)) and version:
-        return "v" + ".".join(str(part) for part in version)
-    if version:
-        return "v{}".format(version)
-    return ""
-
-
-def _elide_path(path, max_chars=40):
-    value = os.path.normpath(path).replace("\\", "/")
-    if len(value) <= max_chars:
-        return value
-    head_len = max(2, max_chars // 2 - 2)
-    tail_len = max(3, max_chars - head_len - 3)
-    return value[:head_len] + "..." + value[-tail_len:]
+        box = layout.box()
+        is_open = bool(getattr(props, prop_name))
+        row = box.row(align=True)
+        row.prop(
+            props,
+            prop_name,
+            text="",
+            icon='TRIA_DOWN' if is_open else 'TRIA_RIGHT',
+            emboss=False,
+        )
+        row.prop(props, prop_name, text=title, icon=icon, emboss=False)
+        if summary:
+            sub = row.row(align=True)
+            sub.alignment = 'RIGHT'
+            sub.alert = summary_alert
+            sub.label(text=summary)
+        return box, is_open
 
 
 def _plural(count, word):
@@ -106,7 +88,7 @@ def _status(props, context, meshes):
     if context.mode != 'OBJECT':
         return ("Switch to Object Mode to export", 'ERROR', True)
     if not properties.NODES and not props.engine_path.strip():
-        return ("Click refresh to connect to a running Unreal Editor", 'INFO', False)
+        return ("Click refresh to connect to Unreal", 'INFO', False)
     if props.collection is None:
         return ("Pick a collection to export", 'INFO', False)
     if not meshes:
@@ -133,21 +115,15 @@ def _status(props, context, meshes):
     )
 
 
-
-def _header_summary(layout, text, alert=False):
-    row = layout.row(align=True)
-    row.alert = alert
-    row.label(text=utils.short_summary(text))
-
-
 def _hint(layout, text, icon='INFO'):
     row = layout.row()
-    row.scale_y = 0.8
+    row.scale_y = 0.85
     row.label(text=text, icon=icon)
 
 
 def _draw_status(layout, text, icon, alert):
     col = layout.column(align=True)
+    col.scale_y = 0.85
     col.alert = alert
     lines = textwrap.wrap(text, 44) or [""]
     col.label(text=lines[0], icon=icon)
@@ -229,42 +205,19 @@ class UE_MT_panel_menu(bpy.types.Menu):
         ).module = root_package()
 
 
-class _InterchangePanel:
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = "Tame Toolkit"
+def draw_panel(layout, context):
+    layout.use_property_split = False
+    layout.use_property_decorate = False
+    props = context.scene.ue_interchange
+    meshes = _meshes(props, context)
+    count = _asset_count(props, meshes)
 
-    header_icon = 'NONE'
-
-    @classmethod
-    def poll(cls, context):
-        return _is_toolkit_active(context)
-
-    def draw_header(self, context):
-        self.layout.label(text="", icon=self.header_icon)
-
-    def setup(self, context):
-        layout = self.layout
-        layout.use_property_split = False
-        layout.use_property_decorate = False
-        props = context.scene.ue_interchange
-        return layout, props, _meshes(props, context)
-
-
-class UE_PT_export(_InterchangePanel, bpy.types.Panel):
-    bl_idname = "UE_PT_export"
-    bl_label = "Export"
-    bl_order = 1
-    header_icon = 'EXPORT'
-
-    def draw_header_preset(self, context):
-        layout = self.layout
-        layout.menu(UE_MT_panel_menu.bl_idname, text="", icon='THREE_DOTS')
-
-    def draw(self, context):
-        layout, props, meshes = self.setup(context)
-
-        row = layout.row(align=True)
+    # Export card
+    box, is_open = _collapsible_box(
+        layout, props, "show_export", "Export", icon='EXPORT'
+    )
+    if is_open:
+        row = box.row(align=True)
         if properties.NODES:
             row.label(text="", icon='LINKED')
         else:
@@ -273,197 +226,197 @@ class UE_PT_export(_InterchangePanel, bpy.types.Panel):
             sub.label(text="", icon='UNLINKED')
         row.prop(props, "target_node", text="")
         row.operator("ue_interchange.find_engines", text="", icon='FILE_REFRESH')
+        row.menu(UE_MT_panel_menu.bl_idname, text="", icon='THREE_DOTS')
 
-        layout.separator()
         text, icon, alert = _status(props, context, meshes)
         if props.running:
-            layout.progress(factor=props.progress, type='BAR', text=text)
-            layout.operator("ue_interchange.cancel_export", icon='CANCEL')
-            return
+            box.progress(factor=props.progress, type='BAR', text=text)
+            box.operator("ue_interchange.cancel_export", icon='CANCEL')
+        else:
+            button = box.row()
+            button.scale_y = 1.45
+            button.enabled = (
+                context.mode == 'OBJECT' and bool(props.engine_path.strip()) and count > 0
+            )
+            label = (
+                "Export {} to Unreal".format(_plural(count, "Asset"))
+                if count
+                else "Export to Unreal"
+            )
+            button.operator("ue_interchange.export_selected", text=label, icon='EXPORT')
+            _draw_status(box, text, icon, alert)
 
-        _draw_status(layout, text, icon, alert)
-        count = _asset_count(props, meshes)
-        button = layout.row()
-        button.scale_y = 1.5
-        button.enabled = (
-            context.mode == 'OBJECT' and bool(props.engine_path.strip()) and count > 0
-        )
-        label = (
-            "Export {} to Unreal".format(_plural(count, "Asset")) if count else "Export to Unreal"
-        )
-        button.operator("ue_interchange.export_selected", text=label, icon='EXPORT')
-
-
-class UE_PT_source(_InterchangePanel, bpy.types.Panel):
-    bl_idname = "UE_PT_source"
-    bl_label = "Source"
-    bl_order = 2
-    header_icon = 'OUTLINER_COLLECTION'
-
-    def draw_header_preset(self, context):
-        props = context.scene.ue_interchange
-        name = props.collection.name if props.collection else "None"
-        _header_summary(self.layout, name, alert=props.collection is None)
-
-    def draw(self, context):
-        layout, props, meshes = self.setup(context)
+    # Source card
+    col_name = props.collection.name if props.collection else "None"
+    box, is_open = _collapsible_box(
+        layout,
+        props,
+        "show_source",
+        "Source",
+        icon='OUTLINER_COLLECTION',
+        summary=utils.short_summary(col_name),
+        summary_alert=props.collection is None,
+    )
+    if is_open:
         if len(properties.ASSET_TYPES) > 1:
-            layout.prop(props, "asset_type", text="")
-        layout.prop(props, "collection", text="")
+            box.prop(props, "asset_type", text="")
+        box.prop(props, "collection", text="")
 
-        layout.use_property_split = True
-        col = layout.column(heading="Export", align=True)
-        col.prop(props, "combine", text="Combine Meshes")
-        col.prop(props, "selected_only", text="Selected Only")
-        layout.use_property_split = False
+        toggles = box.row(align=True)
+        toggles.prop(props, "combine", text="Combine Meshes", toggle=True)
+        toggles.prop(props, "selected_only", text="Selected Only", toggle=True)
 
         if props.collection is not None:
             total = len(utils.collection_meshes(props.collection))
             if props.selected_only:
-                text = "{} of {} meshes selected".format(len(meshes), total)
+                info = "{} of {} meshes selected".format(len(meshes), total)
             else:
-                text = _plural(total, "mesh").replace("meshs", "meshes")
-            row = layout.row()
-            row.scale_y = 0.8
+                info = _plural(total, "mesh").replace("meshs", "meshes")
+            row = box.row()
+            row.scale_y = 0.85
             row.alert = not meshes
-            row.label(text=text, icon='MESH_DATA')
+            row.label(text=info, icon='MESH_DATA')
 
-
-class UE_PT_naming(_InterchangePanel, bpy.types.Panel):
-    bl_idname = "UE_PT_naming"
-    bl_label = "Naming"
-    bl_order = 3
-    header_icon = 'SORTALPHA'
-
-    def draw_header_preset(self, context):
-        props = context.scene.ue_interchange
-        if props.combine:
-            text = _combined_name(props)
-        else:
-            text = _plural(len(_meshes(props, context)), "asset")
-        _header_summary(self.layout, text)
-
-    def draw(self, context):
-        layout, props, meshes = self.setup(context)
-
-        layout.use_property_split = True
-        col = layout.column(heading="Naming", align=True)
-        col.prop(props, "add_prefix", text="Type Prefix")
-        col.prop(props, "override_name", text="Custom Name")
+    # Naming card
+    naming_summary = (
+        _combined_name(props) if props.combine else _plural(len(meshes), "asset")
+    )
+    box, is_open = _collapsible_box(
+        layout,
+        props,
+        "show_naming",
+        "Naming",
+        icon='SORTALPHA',
+        summary=utils.short_summary(naming_summary),
+    )
+    if is_open:
+        toggles = box.row(align=True)
+        toggles.prop(props, "add_prefix", text="Type Prefix", toggle=True)
+        toggles.prop(props, "override_name", text="Custom Name", toggle=True)
         if props.override_name:
-            col.prop(props, "asset_name", text="Name" if props.combine else "Base Name")
-        layout.use_property_split = False
+            box.prop(props, "asset_name", text="Name" if props.combine else "Base Name")
 
         if props.collection is None:
-            _hint(layout, "Pick a collection in Source")
-            return
-
-        _LIST_NAMES.clear()
-        if props.combine:
-            box = layout.box()
-            box.label(text=_combined_name(props), icon='MESH_DATA')
-            caption = "{} joined into this asset".format(_plural(len(meshes), "mesh"))
+            _hint(box, "Pick a collection in Source")
         else:
-            _LIST_NAMES.update(_per_mesh_name_map(props, meshes))
-            caption = "{} to export".format(_plural(len(meshes), "asset"))
-        caption = caption.replace("meshs", "meshes")
-        if props.selected_only:
-            caption += " (selected only)"
+            _LIST_NAMES.clear()
+            if props.combine:
+                name_box = box.box()
+                name_box.label(text=_combined_name(props), icon='MESH_DATA')
+                caption = "{} joined into this asset".format(_plural(len(meshes), "mesh"))
+            else:
+                _LIST_NAMES.update(_per_mesh_name_map(props, meshes))
+                caption = "{} to export".format(_plural(len(meshes), "asset"))
+            caption = caption.replace("meshs", "meshes")
+            if props.selected_only:
+                caption += " (selected only)"
 
-        row = layout.row()
-        row.alert = not meshes
-        row.label(text=caption)
-        layout.template_list(
-            "UE_UL_export_items",
-            "",
-            props.collection,
-            "all_objects",
-            props,
-            "item_index",
-            rows=5,
-        )
+            row = box.row()
+            row.scale_y = 0.85
+            row.alert = not meshes
+            row.label(text=caption, icon='INFO')
+            box.template_list(
+                "UE_UL_export_items",
+                "",
+                props.collection,
+                "all_objects",
+                props,
+                "item_index",
+                rows=5,
+            )
 
-
-class UE_PT_destination(_InterchangePanel, bpy.types.Panel):
-    bl_idname = "UE_PT_destination"
-    bl_label = "Destination"
-    bl_order = 4
-    header_icon = 'FILE_FOLDER'
-
-    def draw_header_preset(self, context):
-        props = context.scene.ue_interchange
-        path = props.engine_path.strip()
-        _header_summary(self.layout, path or "Not set", alert=not path)
-
-    def draw(self, context):
-        layout, props, _meshes_unused = self.setup(context)
-
-        layout.label(text="Unreal Folder")
-        row = layout.row(align=True)
+    # Destination card
+    engine_path = props.engine_path.strip()
+    box, is_open = _collapsible_box(
+        layout,
+        props,
+        "show_destination",
+        "Destination",
+        icon='FILE_FOLDER',
+        summary=utils.short_summary(engine_path or "Not set"),
+        summary_alert=not engine_path,
+    )
+    if is_open:
+        box.label(text="Unreal Folder")
+        row = box.row(align=True)
         row.prop(props, "engine_path", text="")
         browse = row.row(align=True)
         browse.enabled = bool(properties.CONTENT_DIR)
         browse.operator("ue_interchange.browse_engine_folder", text="", icon='FILE_FOLDER')
 
-        layout.label(text="FBX Output Folder")
-        layout.prop(props, "source_dir", text="")
+        box.label(text="FBX Output Folder")
+        box.prop(props, "source_dir", text="")
         hint = _source_dir_hint(props)
         if hint:
-            _hint(layout, hint)
+            _hint(box, hint)
 
-
-class UE_PT_fbx(_InterchangePanel, bpy.types.Panel):
-    bl_idname = "UE_PT_fbx"
-    bl_label = "FBX & Transform"
-    bl_order = 5
-    bl_options = {'DEFAULT_CLOSED'}
-    header_icon = 'OBJECT_ORIGIN'
-
-    def draw_header_preset(self, context):
-        _header_summary(self.layout, _preset_label(context.scene.ue_interchange))
-
-    def draw(self, context):
-        layout, props, _meshes_unused = self.setup(context)
-
-        layout.label(text="FBX Preset")
-        row = layout.row(align=True)
+    # FBX & Transform card
+    box, is_open = _collapsible_box(
+        layout,
+        props,
+        "show_fbx",
+        "FBX & Transform",
+        icon='OBJECT_ORIGIN',
+        summary=utils.short_summary(_preset_label(props)),
+    )
+    if is_open:
+        row = box.row(align=True)
         row.prop(props, "fbx_preset", text="")
         row.operator("ue_interchange.refresh_presets", text="", icon='FILE_REFRESH')
         if props.fbx_preset not in ("", utils.FBX_PRESET_DEFAULT):
-            _hint(layout, "Scale, axes and smoothing come from the preset")
+            _hint(box, "Scale, axes and smoothing come from the preset")
 
-        layout.separator()
-        layout.use_property_split = True
-        col = layout.column(heading="Placement", align=True)
-        col.prop(props, "zero_location", text="Zero Location")
+        box.prop(props, "zero_location", text="Zero Location", toggle=True)
 
-        col = layout.column(heading="Apply", align=True)
-        col.prop(props, "apply_location", text="Location")
-        col.prop(props, "apply_rotation", text="Rotation")
-        col.prop(props, "apply_scale", text="Scale")
+        box.label(text="Apply Transforms")
+        apply_row = box.row(align=True)
+        apply_row.prop(props, "apply_location", text="Location", toggle=True)
+        apply_row.prop(props, "apply_rotation", text="Rotation", toggle=True)
+        apply_row.prop(props, "apply_scale", text="Scale", toggle=True)
 
 
-_classes = (
-    UE_UL_export_items,
-    UE_MT_panel_menu,
-    UE_PT_export,
-    UE_PT_source,
-    UE_PT_naming,
-    UE_PT_destination,
-    UE_PT_fbx,
-)
+class UE_PT_interchange_standalone(bpy.types.Panel):
+    """Fallback panel used only when Interchange is run outside Tame Toolkit."""
 
-_PANELS = (UE_PT_export, UE_PT_source, UE_PT_naming, UE_PT_destination, UE_PT_fbx)
+    bl_idname = "UE_PT_interchange_standalone"
+    bl_label = "Unreal Interchange"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Unreal Interchange"
+
+    def draw(self, context):
+        draw_panel(self.layout, context)
+
+
 _OTHER_CLASSES = (UE_UL_export_items, UE_MT_panel_menu)
+_using_host = False
 
 
 def register():
+    global _using_host
     for cls in _OTHER_CLASSES:
         bpy.utils.register_class(cls)
-    _register_panels(_PANELS)
+    try:
+        from .. import toolkit_ui
+
+        toolkit_ui.register_toolkit_drawer("INTERCHANGE", draw_panel)
+        _using_host = True
+    except Exception:
+        bpy.utils.register_class(UE_PT_interchange_standalone)
+        _using_host = False
 
 
 def unregister():
-    _unregister_panels(_PANELS)
+    global _using_host
+    if _using_host:
+        try:
+            from .. import toolkit_ui
+
+            toolkit_ui.unregister_toolkit_drawer("INTERCHANGE")
+        except Exception:
+            pass
+        _using_host = False
+    elif UE_PT_interchange_standalone.is_registered:
+        bpy.utils.unregister_class(UE_PT_interchange_standalone)
     for cls in reversed(_OTHER_CLASSES):
         bpy.utils.unregister_class(cls)

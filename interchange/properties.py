@@ -153,6 +153,31 @@ def _on_override_toggle(self, context):
 
 
 class UEInterchangeSceneProperties(bpy.types.PropertyGroup):
+    show_export: BoolProperty(
+        name="Export",
+        default=True,
+        description="Expand or collapse the Export section",
+    )
+    show_source: BoolProperty(
+        name="Source",
+        default=True,
+        description="Expand or collapse the Source section",
+    )
+    show_naming: BoolProperty(
+        name="Naming",
+        default=False,
+        description="Expand or collapse the Naming section",
+    )
+    show_destination: BoolProperty(
+        name="Destination",
+        default=True,
+        description="Expand or collapse the Destination section",
+    )
+    show_fbx: BoolProperty(
+        name="FBX & Transform",
+        default=False,
+        description="Expand or collapse the FBX & Transform section",
+    )
     collection: PointerProperty(
         name="Collection",
         type=bpy.types.Collection,
