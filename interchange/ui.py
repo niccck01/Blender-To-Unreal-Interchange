@@ -456,66 +456,6 @@ _classes = (
 _PANELS = (UE_PT_export, UE_PT_source, UE_PT_naming, UE_PT_destination, UE_PT_fbx)
 _OTHER_CLASSES = (UE_UL_export_items, UE_MT_panel_menu)
 
-DEFAULT_CATEGORY = "Unreal Interchange"
-PROPERTIES_CONTEXTS = {
-    "PROPERTIES_SCENE": "scene",
-    "PROPERTIES_OUTPUT": "output",
-    "PROPERTIES_OBJECT": "object",
-    "PROPERTIES_TOOL": "tool",
-}
-
-
-def _configure_panels(location, category):
-    """Point every panel class at the sidebar or a Properties editor tab."""
-    context_name = PROPERTIES_CONTEXTS.get(location)
-    for cls in _PANELS:
-        for attr in ("bl_context", "bl_parent_id"):
-            if attr in cls.__dict__:
-                delattr(cls, attr)
-        if context_name is None:
-            cls.bl_space_type = 'VIEW_3D'
-            cls.bl_region_type = 'UI'
-            cls.bl_category = (category or "").strip() or DEFAULT_CATEGORY
-        else:
-            # One collapsible "Unreal Interchange" panel with the sections nested inside,
-            # so it doesn't scatter between Blender's own panels in that tab.
-            cls.bl_space_type = 'PROPERTIES'
-            cls.bl_region_type = 'WINDOW'
-            cls.bl_context = context_name
-            if cls is not UE_PT_export:
-                cls.bl_parent_id = UE_PT_export.bl_idname
-    UE_PT_export.bl_label = "Interchange" if context_name is None else "Unreal Interchange"
-
-
-def _register_panels():
-    for cls in _PANELS:
-        bpy.utils.register_class(cls)
-
-
-def _unregister_panels():
-    for cls in reversed(_PANELS):
-        if cls.is_registered:
-            bpy.utils.unregister_class(cls)
-
-
-def relocate_panels(location, category=DEFAULT_CATEGORY):
-    was_registered = UE_PT_export.is_registered
-    if was_registered:
-        _unregister_panels()
-    _configure_panels(location, category)
-    if was_registered:
-        _register_panels()
-
-
-def _saved_location():
-    try:
-        from .prefs import get_prefs
-
-        prefs = get_prefs()
-        return prefs.panel_location, prefs.sidebar_category
-    except Exception:
-        return "SIDEBAR", DEFAULT_CATEGORY
-
 
 def register():
     for cls in _OTHER_CLASSES:

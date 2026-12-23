@@ -14,8 +14,18 @@ _modules = (prefs, toolkit_ui, interchange, static_mesh_toolkit)
 
 
 def register():
-    for module in _modules:
-        module.register()
+    registered = []
+    try:
+        for module in _modules:
+            module.register()
+            registered.append(module)
+    except Exception:
+        for module in reversed(registered):
+            try:
+                module.unregister()
+            except Exception:
+                pass
+        raise
 
 
 def unregister():
