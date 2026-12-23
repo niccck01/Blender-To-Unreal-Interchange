@@ -275,6 +275,85 @@ class TestUtils(unittest.TestCase):
                     dict(base_options, fbx_preset=os.path.join(tmp, "missing.py")),
                 )
 
+    def test_short_summary(self):
+        self.assertEqual(utils.short_summary("/Game/Props"), "/Game/Props")
+        self.assertEqual(
+            utils.short_summary("/Game/Booze/Environment/Architectures/Meshes"),
+            ".../Meshes",
+        )
+        self.assertEqual(
+            utils.short_summary("/Game/Booze/Environment/Architectures/Meshes", max_chars=30),
+            ".../Architectures/Meshes",
+        )
+        self.assertEqual(
+            utils.short_summary("/Game/AVeryLongFolderNameThatDoesNotFit"),
+            "...rNameThatDoesNotFit",
+        )
+        self.assertEqual(utils.short_summary("SM_AVeryVeryLongAssetName_01"), "SM_AVeryVeryLongAss...")
+
+    def test_per_mesh_asset_names(self):
+        self.assertEqual(
+            utils.per_mesh_asset_names(["Chair", "Table", "SM_Lamp"], "STATIC_MESH", True),
+            ["SM_Chair", "SM_Table", "SM_Lamp"],
+        )
+        self.assertEqual(
+            utils.per_mesh_asset_names(["a b", "a-b"], "STATIC_MESH", False),
+            ["a_b", "a_b_2"],
+        )
+        self.assertEqual(
+            utils.per_mesh_asset_names(["Chair", "Table"], "STATIC_MESH", True, custom="Prop"),
+            ["SM_Prop_01", "SM_Prop_02"],
+        )
+        self.assertEqual(
+            utils.per_mesh_asset_names(["Chair"], "STATIC_MESH", True, custom="Hero Chair"),
+            ["SM_Hero_Chair"],
+        )
+        self.assertEqual(
+            utils.per_mesh_asset_names(["Chair"], "STATIC_MESH", False, custom="  "),
+            ["Chair"],
+        )
+
+    def test_engine_label(self):
+        self.assertEqual(utils.short_engine_version("5.9.0-41234+++UE5+Release-5.9"), "5.9")
+        self.assertEqual(utils.short_engine_version("5.4"), "5.4")
+        self.assertEqual(utils.short_engine_version(""), "")
+        self.assertEqual(
+            utils.engine_label("MyGame", "5.9.0-41234+++UE5+Release-5.9"), "MyGame - UE 5.9"
+        )
+        self.assertEqual(utils.engine_label("MyGame", ""), "MyGame")
+        self.assertEqual(utils.engine_label("", "5.9.1"), "Unreal Project - UE 5.9")
+
+    def test_collection_meshes(self):
+        class _FakeObj:
+            def __init__(self, name, obj_type):
+                self.name = name
+                self.type = obj_type
+
+        mesh_a = _FakeObj("A", "MESH")
+        mesh_b = _FakeObj("B", "MESH")
+        mesh_outside = _FakeObj("Outside", "MESH")
+        lamp = _FakeObj("Light", "LIGHT")
+        col = types.SimpleNamespace(all_objects=[mesh_a, lamp, mesh_b])
+
+        self.assertEqual(utils.collection_meshes(None), [])
+        self.assertEqual(utils.collection_meshes(None, selected_only=True), [])
+        self.assertEqual(
+            utils.collection_meshes(col, selected_only=False),
+            [mesh_a, mesh_b],
+        )
+        self.assertEqual(
+            utils.collection_meshes(
+                col, selected_only=True, selected_objects=[mesh_b, mesh_outside, lamp]
+            ),
+            [mesh_b],
+        )
+        self.assertEqual(
+            utils.collection_meshes(
+                col, selected_only=True, selected_objects=[mesh_outside]
+            ),
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

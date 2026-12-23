@@ -113,6 +113,76 @@ def unique_asset_name(name, used):
     return candidate
 
 
+_ENGINE_VERSION = re.compile(r"(\d+)\.(\d+)")
+
+
+def short_engine_version(version):
+    match = _ENGINE_VERSION.search(str(version or ""))
+    if not match:
+        return ""
+    return "{}.{}".format(match.group(1), match.group(2))
+
+
+def engine_label(project_name, engine_version):
+    project = project_name or "Unreal Project"
+    short = short_engine_version(engine_version)
+    return "{} - UE {}".format(project, short) if short else project
+
+
+def short_summary(text, max_chars=22):
+    """Shorten panel-header summaries; paths keep their trailing folders."""
+    text = str(text or "")
+    if len(text) <= max_chars:
+        return text
+    if "/" in text:
+        parts = [part for part in text.split("/") if part]
+        tail = ""
+        for part in reversed(parts):
+            candidate = part if not tail else part + "/" + tail
+            if len(candidate) + 4 > max_chars:
+                break
+            tail = candidate
+        if tail:
+            return ".../" + tail
+        return "..." + parts[-1][-(max_chars - 3):]
+    return text[: max_chars - 3] + "..."
+
+
+def per_mesh_asset_names(object_names, asset_type, add_prefix, custom=""):
+    """Asset names for per-mesh export, in the same order as object_names.
+
+    With a custom base name, assets are numbered (<Base>_01, <Base>_02, ...); a single mesh
+    just uses the base name. Collisions after sanitising get _2, _3, ...
+    """
+    custom = (custom or "").strip()
+    names = list(object_names)
+    used = set()
+    result = []
+    for index, object_name in enumerate(names, start=1):
+        if custom:
+            base = custom if len(names) == 1 else "{}_{:02d}".format(custom, index)
+            name = asset_name("", asset_type, add_prefix, override=base)
+        else:
+            name = asset_name(object_name, asset_type, add_prefix)
+        result.append(unique_asset_name(name, used))
+    return result
+
+
+def collection_meshes(collection, selected_only=False, selected_objects=None):
+    if collection is None:
+        return []
+    meshes = [obj for obj in collection.all_objects if obj.type == 'MESH']
+    if not selected_only:
+        return meshes
+    if selected_objects is None:
+        if bpy is not None and getattr(bpy, "context", None) is not None:
+            selected_objects = getattr(bpy.context, "selected_objects", ()) or ()
+        else:
+            selected_objects = ()
+    selected_set = set(selected_objects)
+    return [obj for obj in meshes if obj in selected_set]
+
+
 def is_within(path, parent):
     try:
         base = os.path.abspath(parent).lower()

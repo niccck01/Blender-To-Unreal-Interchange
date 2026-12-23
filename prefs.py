@@ -18,6 +18,20 @@ _SMOOTH_ITEMS = [
     ("SMOOTH_GROUP", "Smoothing Groups", "Write face smoothing groups"),
 ]
 
+PANEL_LOCATION_ITEMS = [
+    ("SIDEBAR", "3D Viewport Sidebar (N Panel)", "Show the add-on as a tab in the 3D Viewport sidebar"),
+    ("PROPERTIES_SCENE", "Properties Editor > Scene", "Show the add-on in the Scene tab of the Properties editor"),
+    ("PROPERTIES_OUTPUT", "Properties Editor > Output", "Show the add-on in the Output tab of the Properties editor"),
+    ("PROPERTIES_OBJECT", "Properties Editor > Object", "Show the add-on in the Object tab of the Properties editor (needs an active object)"),
+    ("PROPERTIES_TOOL", "Properties Editor > Tool", "Show the add-on in the Tool tab of the Properties editor"),
+]
+
+
+def _on_panel_location(self, context):
+    from . import ui
+
+    ui.relocate_panels(self.panel_location, self.sidebar_category)
+
 
 def get_prefs(context=None):
     context = context or bpy.context
@@ -38,6 +52,20 @@ def _default_preferences():
 
 class UEInterchangePreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
+
+    panel_location: EnumProperty(
+        name="Panel Location",
+        items=PANEL_LOCATION_ITEMS,
+        default="SIDEBAR",
+        description="Where the Unreal Interchange panels are shown",
+        update=_on_panel_location,
+    )
+    sidebar_category: StringProperty(
+        name="Sidebar Tab Name",
+        default="Unreal Interchange",
+        description="Name of the 3D Viewport sidebar tab (when shown in the sidebar)",
+        update=_on_panel_location,
+    )
 
     export_scale: FloatProperty(
         name="Export Scale",
@@ -85,6 +113,13 @@ class UEInterchangePreferences(bpy.types.AddonPreferences):
 
     def draw(self, context):
         layout = self.layout
+
+        box = layout.box()
+        box.label(text="Interface")
+        box.prop(self, "panel_location")
+        row = box.row()
+        row.enabled = self.panel_location == "SIDEBAR"
+        row.prop(self, "sidebar_category")
 
         box = layout.box()
         box.label(text="FBX Export")

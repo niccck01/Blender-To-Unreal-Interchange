@@ -41,27 +41,26 @@ Allow the requested network and file permissions.
 
 1. Put the objects you want in a collection (for example `Props/Tree`).
 2. Open the 3D View sidebar with `N` and switch to the **Unreal Interchange** tab.
-3. Click the refresh icon next to the engine field. The running editor appears in the list;
-   `Auto (first found)` also works if only one editor is open.
-4. Pick the collection, keep **Static Mesh**, and choose the destination folder (required, no
-   default): click the folder icon on **Engine Folder** and browse to an existing folder inside
-   your Unreal project's `Content` directory (for example `...\MyProject\Content\Props`) or a
-   plugin's `Content` directory (for example `...\MyProject\Plugins\MyPlugin\Content\Props`);
-   **Engine Path** becomes `/Game/Props` or `/MyPlugin/Props` automatically. You can also type an
-   existing `/Game/...` or `/<PluginName>/...` path directly. Set **Source Folder** to where the
-   FBX files should be written (defaults to the folder of the current `.blend` file, or `Documents`
-   for unsaved files).
-5. Optionally choose a saved Blender FBX export preset under **Export Settings** (click its refresh
-   icon if you just created a new preset), and keep **Combine Meshes** on to merge the collection
-   into one asset named `SM_<Collection>`, or turn it off to export every mesh as its own asset
-   named `SM_<Object>`.
-6. Click **Export to Unreal**.
+3. Click the refresh icon on the top row. The running editor appears as
+   `<Project> - UE <version>`; `Auto` also works if only one editor is open.
+4. **Source** - pick the collection. Keep **Combine Meshes** on to merge it into one asset
+   named `SM_<Collection>`, or turn it off to export every mesh as its own `SM_<Object>` asset.
+   Turn on **Selected Only** to export just the selected meshes in that collection.
+5. **Destination** - choose the Unreal folder (required, no default): click the folder icon and
+   browse to an existing folder inside your project's `Content` directory (or a plugin's
+   `Content` directory), or type an existing `/Game/...` or `/<PluginName>/...` path. Optionally set
+   **FBX Output Folder** (defaults to the `.blend` file's folder, or `Documents` if unsaved).
+6. Optionally open **FBX & Transform** to pick a saved Blender FBX preset and set Zero Location /
+   Apply transform options.
+7. Click **Export N Assets to Unreal**.
 
-Each of the five panel subsections (**Target Connection**, **Asset & Naming**, **Paths &
-Destination**, **Export Settings**, and **Actions & Configuration**) can be collapsed or expanded
-individually by clicking its header; their state is saved per scene.
+The add-on is split into separate Blender panels in the **Unreal Interchange** tab:
+**Interchange** (connection, status and the export button), **Source**, **Naming**,
+**Destination** and **FBX & Transform**. Each panel collapses on its own, can be dragged to
+reorder, and shows a summary in its header (collection, final asset name, Unreal path, preset).
 
-The status line reports progress. On success the imported asset paths are shown and the content
+The status line above the button explains why export is unavailable, and a progress bar is shown
+while exporting and importing. On success the imported asset paths are shown and the content
 browser is synced to them.
 
 ## Export options
@@ -72,22 +71,30 @@ browser is synced to them.
   dropdown to reload newly saved presets from disk. Pipeline-critical options (`filepath`, target
   temporary `collection`, `batch_mode`, selection/visibility flags, and `object_types`) remain
   managed by the add-on so collection export and batching continue to work reliably.
-* **Combine Meshes** - on: all meshes are joined into one FBX and imported as one asset named after
-  the collection, using the collection's instance offset (world origin `0,0,0` by default) as the
-  pivot. Off: one FBX per mesh, each exported one per timer tick so Blender stays responsive and
-  imported as `SM_<Object>`; names that collide after sanitising get `_2`, `_3`, ...
-* **Add Type Prefix** - puts `SM_` in front of the name (a name that already starts with `SM_` is
-  not prefixed twice). **Custom Name** only applies to combined mode.
-* **Engine Folder** - a normal Blender folder field: click the folder icon, browse to a folder
-  inside the project's `Content` directory, and **Engine Path** is filled with the matching
-  `/Game/...` path. The field preloads itself from the current engine path once the editor has been
-  found. The export is disabled until a folder is chosen; folders are not created automatically, so
-  pick or type one that already exists in Unreal.
-* **Zero Location** - export assets at `0,0,0` so they drop into a level cleanly. The objects in
-  your scene are never moved: the exporter works on temporary duplicates, so there is nothing to
-  "put back".
-* **Apply on Export: Location / Rotation / Scale** - bake those components into the mesh. Defaults
-  (rotation and scale on, location off) keep the pivot at the object origin while baking size and
+* **Combine Meshes** - on: all meshes are joined into one FBX and imported as one asset
+  named after the collection, using the collection's instance offset (world origin `0,0,0` by
+  default) as the pivot. Off: one FBX per mesh, each exported one per timer tick so Blender stays
+  responsive and imported as `SM_<Object>`; names that collide after sanitising get `_2`, `_3`, ...
+* **Selected Only** - when enabled, only currently selected mesh objects that belong to the chosen
+  collection are exported (works in both combined and batch modes). Selected objects outside the
+  chosen collection are ignored. The panel shows how many of the collection's meshes are selected.
+* **Type Prefix** - puts `SM_` in front of the name (a name that already starts with `SM_` is
+  not prefixed twice).
+* **Custom Name** - use your own name instead of the collection/object name. Turning it on
+  pre-fills the collection name. In combined mode it is the asset name; in per-mesh mode it is a
+  base name and assets are numbered `SM_<Name>_01`, `SM_<Name>_02`, ... (a single mesh just uses
+  `SM_<Name>`).
+* **Export list** - the Naming panel shows a native Blender list of the meshes that will be
+  exported (only the selected ones when **Selected Only** is on), with the resulting asset name
+  next to each in per-mesh mode. Drag the list's bottom edge to show more rows, use its filter to
+  search, and double-click an entry to rename the Blender object.
+* **Unreal Folder** - click the folder icon to browse inside the connected project's `Content`
+  directory, or type a `/Game/...` / `/<PluginName>/...` path. Export is disabled until a folder
+  is set; folders are not created automatically, so pick or type one that already exists.
+* **Zero Location** - export assets at `0,0,0` so they drop into a level cleanly. Scene objects are
+  never moved: the exporter works on temporary duplicates.
+* **Apply: Location / Rotation / Scale** - bake those components into the mesh. Defaults (rotation
+  and scale on, location off) keep the pivot at the object origin while baking size and
   orientation. Turning on Location bakes world position and puts the pivot at the world origin.
 
 ## What happens under the hood
@@ -109,6 +116,12 @@ browser is synced to them.
 
 ## Settings (Add-on Settings)
 
+* **Panel Location** - where the add-on appears: the 3D Viewport sidebar (`N` panel, default) or
+  the **Scene**, **Output**, **Object** or **Tool** tab of the Properties editor. In the Properties
+  editor the sections are grouped under one collapsible **Unreal Interchange** panel. The change
+  applies immediately. (Blender doesn't let add-ons add their own tab icon to the Properties
+  editor, so an existing tab is used.)
+* **Sidebar Tab Name** - name of the sidebar tab when shown in the `N` panel.
 * **Export Scale / axes / smoothing / triangulate / tangents** - forwarded to the FBX exporter
   (`FBX_SCALE_ALL` and 1.0 map Blender metres to Unreal centimetres).
 * **Save Imported Asset** - save after import.

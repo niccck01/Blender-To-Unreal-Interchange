@@ -7,14 +7,6 @@ import bpy
 from . import properties, utils
 
 
-def _wrapped(layout, text, width=56, max_lines=10):
-    lines = textwrap.wrap(str(text), width) or [""]
-    for line in lines[:max_lines]:
-        layout.label(text=line)
-    if len(lines) > max_lines:
-        layout.label(text="...")
-
-
 def _addon_version():
     module = sys.modules.get(__package__)
     info = getattr(module, "bl_info", None) or {}
@@ -35,31 +27,46 @@ def _elide_path(path, max_chars=40):
     return value[:head_len] + "..." + value[-tail_len:]
 
 
-def _export_file_text(props):
-    source_dir = utils.resolve_source_dir(props.source_dir)
-    if props.combine:
-        name = utils.asset_name(
-            props.collection.name if props.collection else "",
-            props.asset_type,
-            props.add_prefix,
-            props.asset_name if props.override_name else "",
-        )
-        return _elide_path(os.path.join(source_dir, name + ".fbx"))
-    meshes = (
-        [obj for obj in props.collection.all_objects if obj.type == 'MESH']
-        if props.collection
-        else []
+def _plural(count, word):
+    return "{} {}{}".format(count, word, "" if count == 1 else "s")
+
+
+def _meshes(props, context):
+    return utils.collection_meshes(
+        props.collection, props.selected_only, context.selected_objects
     )
-    if meshes:
-        return "{} FBX file{} in {}".format(
-            len(meshes),
-            "" if len(meshes) == 1 else "s",
-            _elide_path(source_dir),
-        )
-    return _elide_path(source_dir)
 
 
-def _status(props, context):
+def _combined_name(props):
+    return utils.asset_name(
+        props.collection.name if props.collection else "",
+        props.asset_type,
+        props.add_prefix,
+        props.asset_name if props.override_name else "",
+    )
+
+
+def _asset_count(props, meshes):
+    if not meshes:
+        return 0
+    return 1 if props.combine else len(meshes)
+
+
+def _source_dir_hint(props):
+    if props.source_dir.strip():
+        return ""
+    if bpy.data.filepath:
+        return "Default: blend file folder"
+    return "Default: Documents (blend file not saved)"
+
+
+def _preset_label(props):
+    if props.fbx_preset in ("", utils.FBX_PRESET_DEFAULT):
+        return "Add-on Defaults"
+    return utils.preset_display_name(props.fbx_preset)
+
+
+def _status(props, context, meshes):
     if props.status == "Error":
         return (props.last_result or "Export failed", 'ERROR', True)
     if props.running:
@@ -68,224 +75,120 @@ def _status(props, context):
         return ("Enable online access in Preferences > System", 'ERROR', True)
     if context.mode != 'OBJECT':
         return ("Switch to Object Mode to export", 'ERROR', True)
-    if not properties.CONTENT_DIR and not props.engine_path.strip():
+    if not properties.NODES and not props.engine_path.strip():
         return ("Click refresh to connect to a running Unreal Editor", 'INFO', False)
-    if not props.engine_path.strip():
-        return ("Choose an export folder inside Unreal Content", 'INFO', True)
     if props.collection is None:
-        return ("Select a collection to export", 'INFO', False)
-    meshes = [obj for obj in props.collection.all_objects if obj.type == 'MESH']
+        return ("Pick a collection to export", 'INFO', False)
     if not meshes:
+        if props.selected_only:
+            return (
+                "No selected mesh objects in '{}'".format(props.collection.name),
+                'ERROR',
+                True,
+            )
         return (
             "Collection '{}' has no mesh objects".format(props.collection.name),
             'ERROR',
             True,
         )
+    if not props.engine_path.strip():
+        return ("Choose an Unreal destination folder", 'INFO', True)
     if props.status.startswith("Done") and props.last_result:
         return (props.last_result, 'CHECKMARK', False)
-    count = 1 if props.combine else len(meshes)
+    count = _asset_count(props, meshes)
     return (
-        "Ready to export {} selected asset{}.".format(count, "" if count == 1 else "s"),
+        "Ready: {} to {}".format(_plural(count, "asset"), props.engine_path),
         'CHECKMARK',
         False,
     )
 
 
-def _collapsible_box(layout, props, prop_name, title, icon):
-    box = layout.box()
-    expanded = getattr(props, prop_name)
-    row = box.row(align=True)
-    row.alignment = 'LEFT'
-    row.prop(
-        props,
-        prop_name,
-        text="",
-        icon='DISCLOSURE_TRI_DOWN' if expanded else 'DISCLOSURE_TRI_RIGHT',
-        emboss=False,
+
+def _header_summary(layout, text, alert=False):
+    row = layout.row(align=True)
+    row.alert = alert
+    row.label(text=utils.short_summary(text))
+
+
+def _hint(layout, text, icon='INFO'):
+    row = layout.row()
+    row.scale_y = 0.8
+    row.label(text=text, icon=icon)
+
+
+def _draw_status(layout, text, icon, alert):
+    col = layout.column(align=True)
+    col.alert = alert
+    lines = textwrap.wrap(text, 44) or [""]
+    col.label(text=lines[0], icon=icon)
+    for line in lines[1:6]:
+        col.label(text=line)
+    if len(lines) > 6:
+        col.label(text="...")
+
+
+_LIST_NAMES = {}
+
+
+def _per_mesh_name_map(props, meshes):
+    names = utils.per_mesh_asset_names(
+        [obj.name for obj in meshes],
+        props.asset_type,
+        props.add_prefix,
+        props.asset_name if props.override_name else "",
     )
-    row.prop(props, prop_name, text=title, icon=icon, emboss=False)
-    return box, expanded
+    return {obj.name: name for obj, name in zip(meshes, names)}
 
 
-def _draw_target(layout, props):
-    box, expanded = _collapsible_box(layout, props, "show_target", "Target Connection", 'TRACKER')
-    if not expanded:
-        return
+class UE_UL_export_items(bpy.types.UIList):
+    """Meshes in the chosen collection that will be exported (selected only when enabled)."""
 
-    row = box.row()
-    split = row.split(factor=0.5)
-    split.label(text="Target Editor")
-    status = split.column()
-    status.alignment = 'RIGHT'
-    if properties.NODES:
-        status.label(text="Connected", icon='CHECKMARK')
-    else:
-        status.alert = True
-        status.label(text="Not connected", icon='ERROR')
+    bl_idname = "UE_UL_export_items"
 
-    row = box.row(align=True)
-    row.prop(props, "target_node", text="")
-    row.operator("ue_interchange.find_engines", text="", icon='FILE_REFRESH')
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        props = context.scene.ue_interchange
+        row = layout.row(align=True)
+        row.prop(item, "name", text="", emboss=False, icon='MESH_DATA')
+        if not props.combine:
+            asset = _LIST_NAMES.get(item.name, "")
+            if asset:
+                sub = row.row(align=True)
+                sub.alignment = 'RIGHT'
+                sub.label(text=asset, icon='FORWARD')
 
-    if properties.NODES:
-        count = len(properties.NODES)
-        box.label(
-            text="Found {} Unreal Editor{}".format(count, "" if count == 1 else "s"),
-            icon='CHECKMARK',
+    def filter_items(self, context, data, propname):
+        objects = getattr(data, propname)
+        props = context.scene.ue_interchange
+        selected = (
+            {obj.name for obj in context.selected_objects} if props.selected_only else None
         )
-    elif props.running:
-        box.label(text=props.status or "Searching for Unreal editors...", icon='INFO')
-    else:
-        box.label(text="No Unreal Editor found yet", icon='INFO')
-
-
-def _draw_asset_naming(layout, props):
-    box, expanded = _collapsible_box(layout, props, "show_asset_naming", "Asset & Naming", 'PACKAGE')
-    if not expanded:
-        return
-
-    row = box.row(align=True)
-    left = row.column(align=True)
-    left.label(text="Asset Type")
-    left.prop(props, "asset_type", text="")
-    right = row.column(align=True)
-    right.label(text="Collection")
-    right.prop(props, "collection", text="")
-
-    row = box.row(align=True)
-    row.label(text="Naming")
-    naming = row.column(align=True)
-    naming.prop(props, "add_prefix")
-    custom = naming.row()
-    custom.enabled = props.combine
-    custom.prop(props, "override_name")
-
-    if props.combine:
-        collection_name = props.collection.name if props.collection else ""
-        grid = box.grid_flow(row_major=True, columns=2, align=True)
-        grid.label(text="Asset Name")
-        if props.override_name:
-            grid.prop(props, "asset_name", text="")
-            override = props.asset_name
-        else:
-            preview = utils.asset_name(
-                collection_name, props.asset_type, props.add_prefix
-            )
-            grid.label(text=preview)
-            override = ""
-
-        prefix, base = utils.asset_name_parts(
-            collection_name, props.asset_type, props.add_prefix, override
-        )
-        box.label(text="Prefix: {} | Base: {}".format(prefix or "none", base))
-    else:
-        meshes = (
-            [obj for obj in props.collection.all_objects if obj.type == 'MESH']
-            if props.collection
-            else []
-        )
-        names = [
-            utils.asset_name(obj.name, props.asset_type, props.add_prefix)
-            for obj in meshes
+        visible = self.bitflag_filter_item
+        flags = [
+            visible
+            if obj.type == 'MESH' and (selected is None or obj.name in selected)
+            else 0
+            for obj in objects
         ]
-        box.label(text="Assets")
-        if names:
-            shown = ", ".join(names[:6])
-            if len(names) > 6:
-                shown += ", ..."
-            _wrapped(
-                box,
-                "{} asset(s): {}".format(len(names), shown),
-                width=40,
-                max_lines=4,
+        if self.filter_name:
+            by_name = bpy.types.UI_UL_list.filter_items_by_name(
+                self.filter_name, visible, objects, "name", reverse=False
             )
-        else:
-            box.label(text="No mesh objects in the collection")
-
-
-def _draw_paths(layout, props):
-    box, expanded = _collapsible_box(layout, props, "show_paths", "Paths & Destination", 'LINKED')
-    if not expanded:
-        return
-
-    grid = box.grid_flow(row_major=True, columns=2, align=True)
-    grid.label(text="Engine Folder")
-    folder_row = grid.row(align=True)
-    folder_row.enabled = bool(properties.CONTENT_DIR)
-    folder_row.prop(props, "engine_folder", text="")
-    folder_row.operator("ue_interchange.browse_engine_folder", text="", icon='FILE_FOLDER')
-    grid.label(text="Source Folder")
-    grid.prop(props, "source_dir", text="")
-
-    row = box.row()
-    split = row.split(factor=0.78)
-    split.label(text="Export File: {}".format(_export_file_text(props)))
-    badge = split.column()
-    badge.alignment = 'RIGHT'
-    badge.label(text=".FBX")
-
-
-def _draw_export_settings(layout, props):
-    box, expanded = _collapsible_box(layout, props, "show_export_settings", "Export Settings", 'SETTINGS')
-    if not expanded:
-        return
-
-    box.label(text="FBX Preset")
-    preset_row = box.row(align=True)
-    preset_row.prop(props, "fbx_preset", text="")
-    preset_row.operator("ue_interchange.refresh_presets", text="", icon='FILE_REFRESH')
-
-    box.label(text="Mesh Options")
-    box.prop(props, "combine")
-    box.prop(props, "zero_location")
-
-    box.label(text="Apply on Export")
-    row = box.row(align=True)
-    row.prop(props, "apply_location")
-    row.prop(props, "apply_rotation")
-    row.prop(props, "apply_scale")
-
-
-def _draw_actions(layout, context, props):
-    box, expanded = _collapsible_box(layout, props, "show_actions", "Actions & Configuration", 'TOOL_SETTINGS')
-    if not expanded:
-        return
-
-    has_meshes = bool(
-        props.collection and any(obj.type == 'MESH' for obj in props.collection.all_objects)
-    )
-    column = box.column()
-    column.enabled = (
-        not props.running
-        and context.mode == 'OBJECT'
-        and bool(props.engine_path.strip())
-        and has_meshes
-    )
-    column.operator("ue_interchange.export_selected", text="Export to Unreal", icon='EXPORT')
-    box.operator(
-        "preferences.addon_show", text="Add-on Settings", icon='PREFERENCES'
-    ).module = __package__
-
-    if props.running:
-        box.operator("ue_interchange.cancel_export", icon='CANCEL')
-
-    text, icon, alert = _status(props, context)
-    if len(text) > 40:
-        _wrapped(box, text, width=34)
-    else:
-        row = box.row()
-        row.alert = alert
-        row.label(text=text, icon=icon)
+            flags = [a & b for a, b in zip(flags, by_name)]
+        order = []
+        if self.use_filter_sort_alpha:
+            order = bpy.types.UI_UL_list.sort_items_by_name(objects, "name")
+        return flags, order
 
 
 class UE_MT_panel_menu(bpy.types.Menu):
     bl_idname = "UE_MT_panel_menu"
-    bl_label = "Export Options"
+    bl_label = "Interchange Options"
 
     def draw(self, context):
         layout = self.layout
         props = context.scene.ue_interchange
         layout.operator("ue_interchange.find_engines", icon='FILE_REFRESH')
+        layout.operator("ue_interchange.refresh_presets", icon='PRESET')
         if props.running:
             layout.operator("ue_interchange.cancel_export", icon='CANCEL')
         layout.separator()
@@ -294,13 +197,31 @@ class UE_MT_panel_menu(bpy.types.Menu):
         ).module = __package__
 
 
-class UE_PT_export(bpy.types.Panel):
-    bl_label = "Export to Unreal"
+class _InterchangePanel:
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "Unreal Interchange"
 
+    header_icon = 'NONE'
+
     def draw_header(self, context):
+        self.layout.label(text="", icon=self.header_icon)
+
+    def setup(self, context):
+        layout = self.layout
+        layout.use_property_split = False
+        layout.use_property_decorate = False
+        props = context.scene.ue_interchange
+        return layout, props, _meshes(props, context)
+
+
+class UE_PT_export(_InterchangePanel, bpy.types.Panel):
+    bl_idname = "UE_PT_export"
+    bl_label = "Interchange"
+    bl_order = 0
+    header_icon = 'EXPORT'
+
+    def draw_header_preset(self, context):
         layout = self.layout
         version = _addon_version()
         if version:
@@ -308,24 +229,269 @@ class UE_PT_export(bpy.types.Panel):
         layout.menu(UE_MT_panel_menu.bl_idname, text="", icon='THREE_DOTS')
 
     def draw(self, context):
-        layout = self.layout
+        layout, props, meshes = self.setup(context)
+
+        row = layout.row(align=True)
+        if properties.NODES:
+            row.label(text="", icon='LINKED')
+        else:
+            sub = row.row(align=True)
+            sub.alert = True
+            sub.label(text="", icon='UNLINKED')
+        row.prop(props, "target_node", text="")
+        row.operator("ue_interchange.find_engines", text="", icon='FILE_REFRESH')
+
+        layout.separator()
+        text, icon, alert = _status(props, context, meshes)
+        if props.running:
+            layout.progress(factor=props.progress, type='BAR', text=text)
+            layout.operator("ue_interchange.cancel_export", icon='CANCEL')
+            return
+
+        _draw_status(layout, text, icon, alert)
+        count = _asset_count(props, meshes)
+        button = layout.row()
+        button.scale_y = 1.5
+        button.enabled = (
+            context.mode == 'OBJECT' and bool(props.engine_path.strip()) and count > 0
+        )
+        label = (
+            "Export {} to Unreal".format(_plural(count, "Asset")) if count else "Export to Unreal"
+        )
+        button.operator("ue_interchange.export_selected", text=label, icon='EXPORT')
+
+
+class UE_PT_source(_InterchangePanel, bpy.types.Panel):
+    bl_idname = "UE_PT_source"
+    bl_label = "Source"
+    bl_order = 1
+    header_icon = 'OUTLINER_COLLECTION'
+
+    def draw_header_preset(self, context):
         props = context.scene.ue_interchange
+        name = props.collection.name if props.collection else "None"
+        _header_summary(self.layout, name, alert=props.collection is None)
 
-        _draw_target(layout, props)
-        _draw_asset_naming(layout, props)
-        _draw_paths(layout, props)
-        _draw_export_settings(layout, props)
-        _draw_actions(layout, context, props)
+    def draw(self, context):
+        layout, props, meshes = self.setup(context)
+        if len(properties.ASSET_TYPES) > 1:
+            layout.prop(props, "asset_type", text="")
+        layout.prop(props, "collection", text="")
+
+        layout.use_property_split = True
+        col = layout.column(heading="Export", align=True)
+        col.prop(props, "combine", text="Combine Meshes")
+        col.prop(props, "selected_only", text="Selected Only")
+        layout.use_property_split = False
+
+        if props.collection is not None:
+            total = len(utils.collection_meshes(props.collection))
+            if props.selected_only:
+                text = "{} of {} meshes selected".format(len(meshes), total)
+            else:
+                text = _plural(total, "mesh").replace("meshs", "meshes")
+            row = layout.row()
+            row.scale_y = 0.8
+            row.alert = not meshes
+            row.label(text=text, icon='MESH_DATA')
 
 
-_classes = (UE_MT_panel_menu, UE_PT_export)
+class UE_PT_naming(_InterchangePanel, bpy.types.Panel):
+    bl_idname = "UE_PT_naming"
+    bl_label = "Naming"
+    bl_order = 2
+    header_icon = 'SORTALPHA'
+
+    def draw_header_preset(self, context):
+        props = context.scene.ue_interchange
+        if props.combine:
+            text = _combined_name(props)
+        else:
+            text = _plural(len(_meshes(props, context)), "asset")
+        _header_summary(self.layout, text)
+
+    def draw(self, context):
+        layout, props, meshes = self.setup(context)
+
+        layout.use_property_split = True
+        col = layout.column(heading="Naming", align=True)
+        col.prop(props, "add_prefix", text="Type Prefix")
+        col.prop(props, "override_name", text="Custom Name")
+        if props.override_name:
+            col.prop(props, "asset_name", text="Name" if props.combine else "Base Name")
+        layout.use_property_split = False
+
+        if props.collection is None:
+            _hint(layout, "Pick a collection in Source")
+            return
+
+        _LIST_NAMES.clear()
+        if props.combine:
+            box = layout.box()
+            box.label(text=_combined_name(props), icon='MESH_DATA')
+            caption = "{} joined into this asset".format(_plural(len(meshes), "mesh"))
+        else:
+            _LIST_NAMES.update(_per_mesh_name_map(props, meshes))
+            caption = "{} to export".format(_plural(len(meshes), "asset"))
+        caption = caption.replace("meshs", "meshes")
+        if props.selected_only:
+            caption += " (selected only)"
+
+        row = layout.row()
+        row.alert = not meshes
+        row.label(text=caption)
+        layout.template_list(
+            "UE_UL_export_items",
+            "",
+            props.collection,
+            "all_objects",
+            props,
+            "item_index",
+            rows=5,
+        )
 
 
-def register():
-    for cls in _classes:
+class UE_PT_destination(_InterchangePanel, bpy.types.Panel):
+    bl_idname = "UE_PT_destination"
+    bl_label = "Destination"
+    bl_order = 3
+    header_icon = 'FILE_FOLDER'
+
+    def draw_header_preset(self, context):
+        props = context.scene.ue_interchange
+        path = props.engine_path.strip()
+        _header_summary(self.layout, path or "Not set", alert=not path)
+
+    def draw(self, context):
+        layout, props, _meshes_unused = self.setup(context)
+
+        layout.label(text="Unreal Folder")
+        row = layout.row(align=True)
+        row.prop(props, "engine_path", text="")
+        browse = row.row(align=True)
+        browse.enabled = bool(properties.CONTENT_DIR)
+        browse.operator("ue_interchange.browse_engine_folder", text="", icon='FILE_FOLDER')
+
+        layout.label(text="FBX Output Folder")
+        layout.prop(props, "source_dir", text="")
+        hint = _source_dir_hint(props)
+        if hint:
+            _hint(layout, hint)
+
+
+class UE_PT_fbx(_InterchangePanel, bpy.types.Panel):
+    bl_idname = "UE_PT_fbx"
+    bl_label = "FBX & Transform"
+    bl_order = 4
+    bl_options = {'DEFAULT_CLOSED'}
+    header_icon = 'OBJECT_ORIGIN'
+
+    def draw_header_preset(self, context):
+        _header_summary(self.layout, _preset_label(context.scene.ue_interchange))
+
+    def draw(self, context):
+        layout, props, _meshes_unused = self.setup(context)
+
+        layout.label(text="FBX Preset")
+        row = layout.row(align=True)
+        row.prop(props, "fbx_preset", text="")
+        row.operator("ue_interchange.refresh_presets", text="", icon='FILE_REFRESH')
+        if props.fbx_preset not in ("", utils.FBX_PRESET_DEFAULT):
+            _hint(layout, "Scale, axes and smoothing come from the preset")
+
+        layout.separator()
+        layout.use_property_split = True
+        col = layout.column(heading="Placement", align=True)
+        col.prop(props, "zero_location", text="Zero Location")
+
+        col = layout.column(heading="Apply", align=True)
+        col.prop(props, "apply_location", text="Location")
+        col.prop(props, "apply_rotation", text="Rotation")
+        col.prop(props, "apply_scale", text="Scale")
+
+
+_classes = (
+    UE_UL_export_items,
+    UE_MT_panel_menu,
+    UE_PT_export,
+    UE_PT_source,
+    UE_PT_naming,
+    UE_PT_destination,
+    UE_PT_fbx,
+)
+
+_PANELS = (UE_PT_export, UE_PT_source, UE_PT_naming, UE_PT_destination, UE_PT_fbx)
+_OTHER_CLASSES = (UE_UL_export_items, UE_MT_panel_menu)
+
+DEFAULT_CATEGORY = "Unreal Interchange"
+PROPERTIES_CONTEXTS = {
+    "PROPERTIES_SCENE": "scene",
+    "PROPERTIES_OUTPUT": "output",
+    "PROPERTIES_OBJECT": "object",
+    "PROPERTIES_TOOL": "tool",
+}
+
+
+def _configure_panels(location, category):
+    """Point every panel class at the sidebar or a Properties editor tab."""
+    context_name = PROPERTIES_CONTEXTS.get(location)
+    for cls in _PANELS:
+        for attr in ("bl_context", "bl_parent_id"):
+            if attr in cls.__dict__:
+                delattr(cls, attr)
+        if context_name is None:
+            cls.bl_space_type = 'VIEW_3D'
+            cls.bl_region_type = 'UI'
+            cls.bl_category = (category or "").strip() or DEFAULT_CATEGORY
+        else:
+            # One collapsible "Unreal Interchange" panel with the sections nested inside,
+            # so it doesn't scatter between Blender's own panels in that tab.
+            cls.bl_space_type = 'PROPERTIES'
+            cls.bl_region_type = 'WINDOW'
+            cls.bl_context = context_name
+            if cls is not UE_PT_export:
+                cls.bl_parent_id = UE_PT_export.bl_idname
+    UE_PT_export.bl_label = "Interchange" if context_name is None else "Unreal Interchange"
+
+
+def _register_panels():
+    for cls in _PANELS:
         bpy.utils.register_class(cls)
 
 
+def _unregister_panels():
+    for cls in reversed(_PANELS):
+        if cls.is_registered:
+            bpy.utils.unregister_class(cls)
+
+
+def relocate_panels(location, category=DEFAULT_CATEGORY):
+    was_registered = UE_PT_export.is_registered
+    if was_registered:
+        _unregister_panels()
+    _configure_panels(location, category)
+    if was_registered:
+        _register_panels()
+
+
+def _saved_location():
+    try:
+        from .prefs import get_prefs
+
+        prefs = get_prefs()
+        return prefs.panel_location, prefs.sidebar_category
+    except Exception:
+        return "SIDEBAR", DEFAULT_CATEGORY
+
+
+def register():
+    for cls in _OTHER_CLASSES:
+        bpy.utils.register_class(cls)
+    _configure_panels(*_saved_location())
+    _register_panels()
+
+
 def unregister():
-    for cls in reversed(_classes):
+    _unregister_panels()
+    for cls in reversed(_OTHER_CLASSES):
         bpy.utils.unregister_class(cls)

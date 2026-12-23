@@ -414,6 +414,7 @@ def run_job(job, out_queue, cancel):
         )
         total = len(items)
         status("Importing {} asset(s)...".format(total))
+        out_queue.put(("progress", 0.0))
         expression = (
             "__import__('ue_interchange_bridge')"
             ".start_import_batch([{}], True, {!r}, {!r})"
@@ -445,6 +446,8 @@ def run_job(job, out_queue, cancel):
             if imported != last_imported:
                 last_imported = imported
                 out_queue.put(("status", "Importing {}/{}...".format(imported, count)))
+                if count:
+                    out_queue.put(("progress", float(imported) / float(count)))
 
             state = result.get("state")
             if state == "done":

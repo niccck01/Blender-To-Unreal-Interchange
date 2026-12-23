@@ -2,7 +2,14 @@ import os
 import time
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty, PointerProperty, StringProperty
+from bpy.props import (
+    BoolProperty,
+    EnumProperty,
+    FloatProperty,
+    IntProperty,
+    PointerProperty,
+    StringProperty,
+)
 
 from . import utils
 
@@ -14,12 +21,7 @@ ASSET_TYPES = [
 
 
 def _node_label(node, include_host=False):
-    project = node.get("project_name") or "(no project)"
-    version = node.get("engine_version") or ""
-    if version:
-        label = "Unreal Engine {} - Project: {}".format(version, project)
-    else:
-        label = "Unreal Engine - Project: {}".format(project)
+    label = utils.engine_label(node.get("project_name"), node.get("engine_version"))
     if include_host:
         label += " ({}@{})".format(node.get("user") or "?", node.get("machine") or "?")
     return label
@@ -73,14 +75,6 @@ def fbx_preset_enum_items(self, context):
 PROJECT_ROOT = ""
 CONTENT_DIR = ""
 _applying_hint = False
-
-
-def _generated_name(props):
-    return utils.asset_name(
-        props.collection.name if props.collection else "",
-        props.asset_type,
-        props.add_prefix,
-    )
 
 
 def set_project_root(path):
@@ -152,8 +146,10 @@ def _on_engine_folder(self, context):
 
 
 def _on_override_toggle(self, context):
-    if self.override_name and not self.asset_name:
-        self.asset_name = _generated_name(self)
+    if self.override_name and self.asset_name.strip() in ("", "SM_Unnamed"):
+        self.asset_name = utils.sanitize_asset_name(
+            self.collection.name if self.collection else ""
+        )
 
 
 class UEInterchangeSceneProperties(bpy.types.PropertyGroup):
@@ -172,6 +168,11 @@ class UEInterchangeSceneProperties(bpy.types.PropertyGroup):
         default=True,
         description="Export the whole collection as one joined asset; disable to export each mesh as its own asset",
     )
+    selected_only: BoolProperty(
+        name="Selected Only",
+        default=False,
+        description="Only export mesh objects in the chosen collection that are currently selected",
+    )
     add_prefix: BoolProperty(
         name="Add Type Prefix",
         default=True,
@@ -180,17 +181,19 @@ class UEInterchangeSceneProperties(bpy.types.PropertyGroup):
     override_name: BoolProperty(
         name="Custom Name",
         default=False,
-        description="Override the name generated from the collection",
+        description="Use your own name instead of the collection/object name (per-mesh exports are numbered _01, _02, ...)",
         update=_on_override_toggle,
     )
     asset_name: StringProperty(
         name="Asset Name",
-        default="SM_Unnamed",
+        default="",
+        description="Custom asset name (the type prefix is added automatically when enabled)",
     )
+    item_index: IntProperty(name="Active Item", default=0, min=0)
     engine_path: StringProperty(
         name="Engine Path",
         default="",
-        description="Content folder inside Unreal, derived from Engine Folder",
+        description="Unreal content folder to import into, e.g. /Game/Props or /MyPlugin/Props (must already exist)",
     )
     engine_folder: StringProperty(
         name="Engine Folder",
@@ -229,35 +232,11 @@ class UEInterchangeSceneProperties(bpy.types.PropertyGroup):
         items=fbx_preset_enum_items,
         description="Blender FBX export preset to apply during export (created in File > Export > FBX)",
     )
-    show_target: BoolProperty(
-        name="Target Connection",
-        default=True,
-        description="Show or hide the Target Connection section",
-    )
-    show_asset_naming: BoolProperty(
-        name="Asset & Naming",
-        default=True,
-        description="Show or hide the Asset & Naming section",
-    )
-    show_paths: BoolProperty(
-        name="Paths & Destination",
-        default=True,
-        description="Show or hide the Paths & Destination section",
-    )
-    show_export_settings: BoolProperty(
-        name="Export Settings",
-        default=True,
-        description="Show or hide the Export Settings section",
-    )
-    show_actions: BoolProperty(
-        name="Actions & Configuration",
-        default=True,
-        description="Show or hide the Actions & Configuration section",
-    )
     target_node: EnumProperty(name="Engine", items=node_enum_items, update=_on_target_node)
     status: StringProperty(name="Status", default="")
     last_result: StringProperty(name="Last Result", default="")
     running: BoolProperty(name="Running", default=False)
+    progress: FloatProperty(name="Progress", default=0.0, min=0.0, max=1.0)
 
 
 _classes = (UEInterchangeSceneProperties,)

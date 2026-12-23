@@ -83,6 +83,7 @@ def _drain():
             return None
 
         props.status = "Exporting FBX {}/{}...".format(run.batch.index, run.batch.total)
+        props.progress = float(run.batch.index) / float(max(1, run.batch.total))
         if more:
             _redraw()
             return 0.02
@@ -101,6 +102,7 @@ def _drain():
 
         job = dict(run.remote_job_template)
         job["items"] = exported
+        props.progress = 0.0
         props.status = "Sending {} asset(s) to Unreal...".format(len(exported))
         threading.Thread(
             target=_export_worker, args=(job, run.queue, run.cancel), daemon=True
@@ -114,6 +116,8 @@ def _drain():
             kind, payload = run.queue.get_nowait()
             if kind == "status":
                 props.status = str(payload)
+            elif kind == "progress":
+                props.progress = max(0.0, min(1.0, float(payload)))
             elif kind == "nodes":
                 properties.set_nodes(payload)
                 known = [node.get("id") for node in payload]
@@ -266,7 +270,10 @@ class UE_OT_export_selected(bpy.types.Operator):
         export_options = {
             "source_dir": utils.resolve_source_dir(props.source_dir),
             "combine": props.combine,
+            "selected_only": props.selected_only,
+            "selected_objects": list(context.selected_objects),
             "asset_name": name,
+            "custom_name": props.asset_name if props.override_name else "",
             "asset_type": props.asset_type,
             "add_prefix": props.add_prefix,
             "zero_location": props.zero_location,
@@ -287,6 +294,7 @@ class UE_OT_export_selected(bpy.types.Operator):
             "options": _remote_options(prefs),
         }
 
+        props.progress = 0.0
         if props.combine:
             props.status = "Exporting FBX..."
             try:

@@ -184,8 +184,19 @@ class BatchExportSession:
         if collection is None:
             raise ValueError("No collection selected")
 
-        meshes = [obj for obj in collection.all_objects if obj.type == 'MESH']
+        selected_only = bool(options.get("selected_only", False))
+        meshes = utils.collection_meshes(
+            collection,
+            selected_only=selected_only,
+            selected_objects=options.get("selected_objects"),
+        )
         if not meshes:
+            if selected_only:
+                raise ValueError(
+                    "Collection '{}' contains no selected mesh objects".format(
+                        collection.name
+                    )
+                )
             raise ValueError(
                 "Collection '{}' contains no mesh objects".format(collection.name)
             )
@@ -194,16 +205,13 @@ class BatchExportSession:
         bpy.context.view_layer.update()
 
         self.options = dict(options)
-        used = set()
-        self.plan = []
-        for source in meshes:
-            name = utils.unique_asset_name(
-                utils.asset_name(
-                    source.name, options["asset_type"], options["add_prefix"]
-                ),
-                used,
-            )
-            self.plan.append((source, name))
+        names = utils.per_mesh_asset_names(
+            [source.name for source in meshes],
+            options["asset_type"],
+            options["add_prefix"],
+            options.get("custom_name", ""),
+        )
+        self.plan = list(zip(meshes, names))
 
         self.total = len(self.plan)
         self.index = 0
@@ -268,9 +276,22 @@ def export_collection(collection, options):
         finally:
             session.close()
 
-    meshes = [obj for obj in collection.all_objects if obj.type == 'MESH']
+    selected_only = bool(options.get("selected_only", False))
+    meshes = utils.collection_meshes(
+        collection,
+        selected_only=selected_only,
+        selected_objects=options.get("selected_objects"),
+    )
     if not meshes:
-        raise ValueError("Collection '{}' contains no mesh objects".format(collection.name))
+        if selected_only:
+            raise ValueError(
+                "Collection '{}' contains no selected mesh objects".format(
+                    collection.name
+                )
+            )
+        raise ValueError(
+            "Collection '{}' contains no mesh objects".format(collection.name)
+        )
 
     ensure_fbx()
     bpy.context.view_layer.update()
