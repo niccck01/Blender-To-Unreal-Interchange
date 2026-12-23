@@ -212,16 +212,16 @@ class TAME_PT_main(bpy.types.Panel):
             return
 
         nav_box = layout.box()
-        row = nav_box.row(align=True)
-        row.scale_y = 1.3
-        row.prop(props, "active_toolkit", expand=True, icon_only=True)
-
         active = props.active_toolkit if props.active_toolkit in enabled else enabled[0]
-        title_row = nav_box.row(align=True)
-        title_row.label(
+        row = nav_box.row(align=True)
+        row.scale_y = 1.25
+        row.label(
             text=_TOOLKIT_LABELS.get(active, active),
             icon=_TOOLKIT_ICONS.get(active, 'DOT'),
         )
+        tabs = row.row(align=True)
+        tabs.alignment = 'RIGHT'
+        tabs.prop(props, "active_toolkit", expand=True, icon_only=True)
 
         drawer = _TOOLKIT_DRAWERS.get(active)
         if drawer is not None:
