@@ -19,18 +19,18 @@ _SMOOTH_ITEMS = [
 ]
 
 PANEL_LOCATION_ITEMS = [
-    ("SIDEBAR", "3D Viewport Sidebar (N Panel)", "Show the add-on as a tab in the 3D Viewport sidebar"),
-    ("PROPERTIES_SCENE", "Properties Editor > Scene", "Show the add-on in the Scene tab of the Properties editor"),
-    ("PROPERTIES_OUTPUT", "Properties Editor > Output", "Show the add-on in the Output tab of the Properties editor"),
-    ("PROPERTIES_OBJECT", "Properties Editor > Object", "Show the add-on in the Object tab of the Properties editor (needs an active object)"),
-    ("PROPERTIES_TOOL", "Properties Editor > Tool", "Show the add-on in the Tool tab of the Properties editor"),
+    ("SIDEBAR", "3D Viewport Sidebar (N Panel)", "Show Tame Toolkit as a tab in the 3D Viewport sidebar"),
+    ("PROPERTIES_SCENE", "Properties Editor > Scene", "Show Tame Toolkit in the Scene tab of the Properties editor"),
+    ("PROPERTIES_OUTPUT", "Properties Editor > Output", "Show Tame Toolkit in the Output tab of the Properties editor"),
+    ("PROPERTIES_OBJECT", "Properties Editor > Object", "Show Tame Toolkit in the Object tab of the Properties editor (needs an active object)"),
+    ("PROPERTIES_TOOL", "Properties Editor > Tool", "Show Tame Toolkit in the Tool tab of the Properties editor"),
 ]
 
 
 def _on_panel_location(self, context):
-    from . import ui
+    from . import toolkit_ui
 
-    ui.relocate_panels(self.panel_location, self.sidebar_category)
+    toolkit_ui.relocate_panels(self.panel_location, self.sidebar_category)
 
 
 def get_prefs(context=None):
@@ -43,26 +43,26 @@ def get_prefs(context=None):
 
 def _default_preferences():
     values = {}
-    for prop in UEInterchangePreferences.bl_rna.properties:
+    for prop in TameToolkitPreferences.bl_rna.properties:
         if prop.identifier == "rna_type":
             continue
         values[prop.identifier] = getattr(prop, "default", None)
     return types.SimpleNamespace(**values)
 
 
-class UEInterchangePreferences(bpy.types.AddonPreferences):
+class TameToolkitPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
     panel_location: EnumProperty(
         name="Panel Location",
         items=PANEL_LOCATION_ITEMS,
         default="SIDEBAR",
-        description="Where the Unreal Interchange panels are shown",
+        description="Where the Tame Toolkit panels are shown",
         update=_on_panel_location,
     )
     sidebar_category: StringProperty(
         name="Sidebar Tab Name",
-        default="Unreal Interchange",
+        default="Tame Toolkit",
         description="Name of the 3D Viewport sidebar tab (when shown in the sidebar)",
         update=_on_panel_location,
     )
@@ -122,7 +122,7 @@ class UEInterchangePreferences(bpy.types.AddonPreferences):
         row.prop(self, "sidebar_category")
 
         box = layout.box()
-        box.label(text="FBX Export")
+        box.label(text="Unreal Interchange — FBX Export")
         box.prop(self, "export_scale")
         box.prop(self, "axis_forward")
         box.prop(self, "axis_up")
@@ -132,11 +132,11 @@ class UEInterchangePreferences(bpy.types.AddonPreferences):
         box.prop(self, "save_asset")
 
         box = layout.box()
-        box.label(text="Import")
+        box.label(text="Unreal Interchange — Import")
         box.prop(self, "import_pipeline")
 
         box = layout.box()
-        box.label(text="Remote Execution Connection")
+        box.label(text="Unreal Interchange — Remote Execution Connection")
         box.prop(self, "multicast_group")
         box.prop(self, "multicast_port")
         box.prop(self, "multicast_bind_ip")
@@ -147,7 +147,7 @@ class UEInterchangePreferences(bpy.types.AddonPreferences):
         box.prop(self, "poll_interval")
 
 
-_classes = (UEInterchangePreferences,)
+_classes = (TameToolkitPreferences,)
 
 
 def register():

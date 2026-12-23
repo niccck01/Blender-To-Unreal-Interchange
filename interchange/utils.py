@@ -11,6 +11,9 @@ PREFIXES = {
     "STATIC_MESH": "SM_",
 }
 
+COLLISION_PREFIXES = ("UBX_", "USP_", "UCP_", "UCX_")
+SOCKET_PREFIX = "SOCKET_"
+
 FBX_PRESET_SUBDIR = "operator/export_scene.fbx"
 FBX_PRESET_DEFAULT = "__default__"
 LOCKED_FBX_KEYS = frozenset(
@@ -29,7 +32,53 @@ LOCKED_FBX_KEYS = frozenset(
 
 _INVALID = re.compile(r"[^A-Za-z0-9_]+")
 _REPEATED = re.compile(r"_{2,}")
+_BLENDER_SUFFIX = re.compile(r"\.\d{3,}$")
 _INVALID_PATH_CHARS = set(':*?"<>|')
+
+
+def strip_blender_suffix(name):
+    return _BLENDER_SUFFIX.sub("", name or "")
+
+
+def collision_prefix(name):
+    upper = (name or "").upper()
+    for prefix in COLLISION_PREFIXES:
+        if upper.startswith(prefix):
+            return prefix
+    return ""
+
+
+def is_collision_name(name):
+    return bool(collision_prefix(name))
+
+
+def is_socket_name(name):
+    return (name or "").upper().startswith(SOCKET_PREFIX)
+
+
+def is_collision_object(obj):
+    return obj is not None and getattr(obj, "type", None) == "MESH" and is_collision_name(
+        getattr(obj, "name", "")
+    )
+
+
+def is_socket_object(obj):
+    return obj is not None and getattr(obj, "type", None) == "EMPTY" and is_socket_name(
+        getattr(obj, "name", "")
+    )
+
+
+def matches_collision_target(collision_name, target_name):
+    """Return True if collision_name follows <PREFIX><target_name>[_<digits>]."""
+    prefix = collision_prefix(collision_name)
+    if not prefix or not target_name:
+        return False
+    clean_col = strip_blender_suffix(collision_name)[len(prefix):]
+    clean_target = strip_blender_suffix(target_name)
+    if clean_col.lower() == clean_target.lower():
+        return True
+    pattern = re.compile(r"^" + re.escape(clean_target) + r"_\d+$", re.IGNORECASE)
+    return bool(pattern.match(clean_col))
 
 
 def sanitize_asset_name(name, fallback="Unnamed"):
@@ -171,7 +220,11 @@ def per_mesh_asset_names(object_names, asset_type, add_prefix, custom=""):
 def collection_meshes(collection, selected_only=False, selected_objects=None):
     if collection is None:
         return []
-    meshes = [obj for obj in collection.all_objects if obj.type == 'MESH']
+    meshes = [
+        obj
+        for obj in collection.all_objects
+        if obj.type == 'MESH' and not is_collision_object(obj)
+    ]
     if not selected_only:
         return meshes
     if selected_objects is None:
@@ -411,7 +464,7 @@ def build_fbx_export_kwargs(filepath, collection_name, options, valid_keys=None)
             "use_selection": False,
             "use_visible": False,
             "use_active_collection": False,
-            "object_types": {"MESH"},
+            "object_types": {"MESH", "EMPTY"},
         }
     )
 

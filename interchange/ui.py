@@ -4,11 +4,41 @@ import textwrap
 
 import bpy
 
-from . import properties, utils
+from . import properties, root_package, utils
+
+
+def _is_toolkit_active(context):
+    try:
+        from .. import toolkit_ui
+
+        return toolkit_ui.is_toolkit_active(context, "INTERCHANGE")
+    except Exception:
+        return True
+
+
+def _register_panels(panels):
+    try:
+        from .. import toolkit_ui
+
+        toolkit_ui.register_toolkit_panels(panels)
+    except Exception:
+        for cls in panels:
+            bpy.utils.register_class(cls)
+
+
+def _unregister_panels(panels):
+    try:
+        from .. import toolkit_ui
+
+        toolkit_ui.unregister_toolkit_panels(panels)
+    except Exception:
+        for cls in reversed(panels):
+            if cls.is_registered:
+                bpy.utils.unregister_class(cls)
 
 
 def _addon_version():
-    module = sys.modules.get(__package__)
+    module = sys.modules.get(root_package())
     info = getattr(module, "bl_info", None) or {}
     version = info.get("version") or ()
     if isinstance(version, (tuple, list)) and version:
@@ -165,7 +195,9 @@ class UE_UL_export_items(bpy.types.UIList):
         visible = self.bitflag_filter_item
         flags = [
             visible
-            if obj.type == 'MESH' and (selected is None or obj.name in selected)
+            if obj.type == 'MESH'
+            and not utils.is_collision_object(obj)
+            and (selected is None or obj.name in selected)
             else 0
             for obj in objects
         ]
@@ -194,15 +226,19 @@ class UE_MT_panel_menu(bpy.types.Menu):
         layout.separator()
         layout.operator(
             "preferences.addon_show", text="Add-on Settings", icon='PREFERENCES'
-        ).module = __package__
+        ).module = root_package()
 
 
 class _InterchangePanel:
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = "Unreal Interchange"
+    bl_category = "Tame Toolkit"
 
     header_icon = 'NONE'
+
+    @classmethod
+    def poll(cls, context):
+        return _is_toolkit_active(context)
 
     def draw_header(self, context):
         self.layout.label(text="", icon=self.header_icon)
@@ -217,15 +253,12 @@ class _InterchangePanel:
 
 class UE_PT_export(_InterchangePanel, bpy.types.Panel):
     bl_idname = "UE_PT_export"
-    bl_label = "Interchange"
-    bl_order = 0
+    bl_label = "Export"
+    bl_order = 1
     header_icon = 'EXPORT'
 
     def draw_header_preset(self, context):
         layout = self.layout
-        version = _addon_version()
-        if version:
-            layout.label(text=version)
         layout.menu(UE_MT_panel_menu.bl_idname, text="", icon='THREE_DOTS')
 
     def draw(self, context):
@@ -264,7 +297,7 @@ class UE_PT_export(_InterchangePanel, bpy.types.Panel):
 class UE_PT_source(_InterchangePanel, bpy.types.Panel):
     bl_idname = "UE_PT_source"
     bl_label = "Source"
-    bl_order = 1
+    bl_order = 2
     header_icon = 'OUTLINER_COLLECTION'
 
     def draw_header_preset(self, context):
@@ -299,7 +332,7 @@ class UE_PT_source(_InterchangePanel, bpy.types.Panel):
 class UE_PT_naming(_InterchangePanel, bpy.types.Panel):
     bl_idname = "UE_PT_naming"
     bl_label = "Naming"
-    bl_order = 2
+    bl_order = 3
     header_icon = 'SORTALPHA'
 
     def draw_header_preset(self, context):
@@ -354,7 +387,7 @@ class UE_PT_naming(_InterchangePanel, bpy.types.Panel):
 class UE_PT_destination(_InterchangePanel, bpy.types.Panel):
     bl_idname = "UE_PT_destination"
     bl_label = "Destination"
-    bl_order = 3
+    bl_order = 4
     header_icon = 'FILE_FOLDER'
 
     def draw_header_preset(self, context):
@@ -382,7 +415,7 @@ class UE_PT_destination(_InterchangePanel, bpy.types.Panel):
 class UE_PT_fbx(_InterchangePanel, bpy.types.Panel):
     bl_idname = "UE_PT_fbx"
     bl_label = "FBX & Transform"
-    bl_order = 4
+    bl_order = 5
     bl_options = {'DEFAULT_CLOSED'}
     header_icon = 'OBJECT_ORIGIN'
 
@@ -487,11 +520,10 @@ def _saved_location():
 def register():
     for cls in _OTHER_CLASSES:
         bpy.utils.register_class(cls)
-    _configure_panels(*_saved_location())
-    _register_panels()
+    _register_panels(_PANELS)
 
 
 def unregister():
-    _unregister_panels()
+    _unregister_panels(_PANELS)
     for cls in reversed(_OTHER_CLASSES):
         bpy.utils.unregister_class(cls)

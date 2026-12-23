@@ -1,10 +1,10 @@
 schema_version = "1.0.0"
 
-id = "unreal_interchange"
-version = "1.1.0"
-name = "Interchange - Blender to Unreal"
-tagline = "One-click static mesh export to a running Unreal Engine editor"
-maintainer = "Interchange contributors"
+id = "tame_toolkit"
+version = "1.0.0"
+name = "Tame Toolkit"
+tagline = "Modular Unreal Engine static mesh tools and one-click Interchange export"
+maintainer = "Tame Toolkit contributors"
 type = "add-on"
 
 blender_version_min = "5.0.0"
